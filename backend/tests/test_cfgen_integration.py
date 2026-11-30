@@ -11,22 +11,25 @@ from app.integrations.cashflow import CashflowEngineAdapter
 from app.schemas import GeneratorRequest
 
 
-REPO = Path(os.environ.get("NOSNITCHES_REPO", "/nonexistent"))
+CASHFLOW_SOURCE = Path(__file__).resolve().parents[2] / "services/cashflow-engine"
 BINARY = Path(os.environ.get("CFGEN_BIN", "/nonexistent"))
 
 
-@pytest.mark.skipif(not (REPO / "testdata/deals/test_deals.csv").is_file() or not BINARY.is_file(), reason="Нужны NOSNITCHES_REPO и собранный CFGEN_BIN")
+@pytest.mark.skipif(
+    not (CASHFLOW_SOURCE / "testdata/deals/test_deals.csv").is_file() or not BINARY.is_file(),
+    reason="Нужен собранный CFGEN_BIN",
+)
 def test_official_golden_and_generated_contract(tmp_path):
     adapter = CashflowEngineAdapter(str(BINARY), timeout=120)
     # Официальный golden проверяется непосредственно CLI, чтобы не менять контракт команды.
     out = tmp_path / "official"
-    subprocess.run([str(BINARY), "run", "--deals", str(REPO / "testdata/deals/test_deals.csv"), "--rates", str(REPO / "testdata/rates/key_rate.csv"), "--out-dir", str(out)], check=True)
-    verify = subprocess.run([str(BINARY), "verify", "--result", str(out / "cashflow.csv"), "--golden-dir", str(REPO / "testdata/golden")], capture_output=True, text=True)
+    subprocess.run([str(BINARY), "run", "--deals", str(CASHFLOW_SOURCE / "testdata/deals/test_deals.csv"), "--rates", str(CASHFLOW_SOURCE / "testdata/rates/key_rate.csv"), "--out-dir", str(out)], check=True)
+    verify = subprocess.run([str(BINARY), "verify", "--result", str(out / "cashflow.csv"), "--golden-dir", str(CASHFLOW_SOURCE / "testdata/golden")], capture_output=True, text=True)
     assert verify.returncode == 0, verify.stdout + verify.stderr
 
     config = GeneratorRequest(name="cfgen", portfolio_type="credit", count=10, valuation_date=date(2026, 11, 21), fixed_share=100, credit_share=100)
     deals, _ = generate_deals(config)
-    result = adapter.calculate(deals, REPO / "testdata/rates/key_rate.csv", f"generated-contract-{tmp_path.name}")
+    result = adapter.calculate(deals, CASHFLOW_SOURCE / "testdata/rates/key_rate.csv", f"generated-contract-{tmp_path.name}")
     assert result.status == "succeeded", result.issues
     assert {event["deal_id"] for event in result.events} == {deal["deal_id"] for deal in deals}
 

@@ -1,7 +1,9 @@
 .git
 .gitignore
-QuantumTeam
-nosnitches-cashflow
+services/curve-engine
+services/cashflow-engine/*
+!services/cashflow-engine/engine
+!services/cashflow-engine/engine/**
 backend/artifacts
 backend/build
 backend/*.egg-info

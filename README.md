@@ -2,11 +2,11 @@
 
 Рабочая банковская аналитическая платформа для генерации кредитных и депозитных портфелей, расчёта денежных потоков через `nosnitches-cashflow`, загрузки кривых QuantumTeam, PV/NPV и сценарного факторного анализа.
 
-Интерфейс реализует все шесть разделов и 15 утверждённых состояний из `.local/designs/`. Иллюстративные числа макетов не используются как финансовые результаты: KPI читаются из backend, а отсутствующие источники показаны честными статусами.
+Интерфейс реализует шесть разделов и 15 предусмотренных состояний. Иллюстративные числа макетов не используются как финансовые результаты: KPI читаются из backend, а отсутствующие источники показаны честными статусами.
 
 ## Быстрый запуск
 
-Требования: Docker Desktop/Engine с Compose v2; для Windows 11 рекомендуется WSL2 Ubuntu 24.04. Для локальной frontend-разработки нужен Node.js 22.12+. Для первого запуска нужна сеть для сборки образов. Настройки по умолчанию подходят для локального запуска. При обновлении старой установки замените прежний `QUANTUM_BASE_URL` в `.env` на `http://quantum:8000`.
+Требования: Docker Desktop/Engine с Compose v2; для Windows 11 рекомендуется WSL2 Ubuntu 24.04. Для локальной frontend-разработки нужен Node.js 22.12+ (версия также указана в `.nvmrc`). Для первого запуска нужна сеть для сборки образов. Настройки по умолчанию подходят для локального запуска. При обновлении старой установки замените прежний `QUANTUM_BASE_URL` в `.env` на `http://quantum:8000`.
 
 ```bash
 docker compose up --build -d
@@ -16,7 +16,7 @@ curl http://localhost:8000/api/health
 
 Откройте `http://localhost:3000`. OpenAPI доступен на `http://localhost:8000/docs`.
 
-Compose запускает frontend, backend, RQ worker, Redis и QuantumTeam с отдельной PostgreSQL-базой. Backend и worker используют один образ с собранным `cfgen` и обращаются к Quantum по внутреннему HTTP-адресу. Ревизии обоих компонентов зафиксированы в Compose. Для отдельного Quantum можно задать `QUANTUM_BASE_URL` и `QUANTUM_SHA`.
+Compose запускает frontend, backend, RQ worker, Redis и локальную копию сервиса кривых с отдельной PostgreSQL-базой. Backend и worker используют один образ с собранным из каталога `services/cashflow-engine/engine` бинарником `cfgen` и обращаются к сервису кривых по внутреннему HTTP-адресу. Исходники обоих расчётных компонентов хранятся в `services/` этого репозитория; для отдельного сервиса кривых можно задать `QUANTUM_BASE_URL`.
 
 ```bash
 # логи
@@ -36,7 +36,7 @@ python3 -m venv .venv
 DATABASE_URL=sqlite:///./npv_analytics.sqlite3 .venv/bin/uvicorn app.main:app --app-dir backend --reload --port 8000
 
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -48,10 +48,9 @@ npm run dev
 docker compose config
 ```
 
-Интеграционный тест `cfgen` запускается, если заданы `NOSNITCHES_REPO` и `CFGEN_BIN`:
+Интеграционный тест `cfgen` использует локальные тестовые данные из `services/cashflow-engine`; нужно указать только путь к собранному бинарнику:
 
 ```bash
-NOSNITCHES_REPO=/path/to/nosnitches-cashflow \
 CFGEN_BIN=/path/to/cfgen \
 ARTIFACTS_DIR=/tmp/npv-test-artifacts \
 .venv/bin/pytest backend/tests/test_cfgen_integration.py -v
@@ -85,4 +84,4 @@ docker compose exec backend python scripts/load_verified_snapshot.py
 
 При обновлении существующей установки сохраните резервную копию PostgreSQL и тома артефактов. Compose применяет Alembic при старте backend и подключает существующие тома. Ранее загруженная история из `market/key_rate.csv` переносится в каталог версий при первом FLOAT-расчёте, которому нужна эта история.
 
-Полный результат зафиксирован в [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md). Методика и ограничения описаны в [docs/FINANCIAL_METHODOLOGY.md](docs/FINANCIAL_METHODOLOGY.md), статусы — в [docs/FEATURE_STATUS.md](docs/FEATURE_STATUS.md), сценарий защиты — в [docs/DEMO.md](docs/DEMO.md).
+Архитектура описана в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), формулы и ограничения — в [docs/FINANCIAL_METHODOLOGY.md](docs/FINANCIAL_METHODOLOGY.md), интерфейсы движков — в [docs/INTEGRATION_CONTRACTS.md](docs/INTEGRATION_CONTRACTS.md), происхождение локального исходного кода — в [docs/SOURCE_PROVENANCE.md](docs/SOURCE_PROVENANCE.md).

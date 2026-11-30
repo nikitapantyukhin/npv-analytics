@@ -1,37 +1,48 @@
 .env
 .env.*
 !.env.example
+
+# Python
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 *.egg-info/
-*.tsbuildinfo
 .coverage
 htmlcov/
-.idea/
-.vscode/
+.mypy_cache/
+.ruff_cache/
+
+# JavaScript / TypeScript
 node_modules/
-frontend/dist/
+*.tsbuildinfo
+dist/
+build/
 frontend/test-results/
 frontend/playwright-report/
-build/
-dist/
+
+# Rust
 target/
-artifacts/*
-!artifacts/screenshots/
-!artifacts/screenshots/*.png
+
+# Local runtime and test data
+artifacts/
 test-artifacts/
-data/
+/data/
 *.sqlite3
 *.db
 *.dump
 *.log
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+
+# Local secrets and certificates
 *.pem
 *.key
 *.p12
 *.pfx
-.DS_Store
-.local/*
-!.local/designs/
-!.local/designs/**
+
+# Codex/local workspace metadata
+.local/

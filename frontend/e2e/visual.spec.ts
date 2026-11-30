@@ -42,6 +42,6 @@ for (const [name, path] of screens) {
     await page.goto(path.replace('{portfolioId}', portfolioId).replace('{dealId}', dealId))
     await expect(page.locator('aside').first()).toBeVisible()
     await expect(page.locator('header').first()).toBeVisible()
-    await page.screenshot({path: `../artifacts/screenshots/${name}.png`, fullPage: true})
+    await page.screenshot({path: `../test-artifacts/screenshots/${name}.png`, fullPage: true})
   })
 }
