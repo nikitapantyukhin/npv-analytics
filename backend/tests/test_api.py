@@ -1,4 +1,11 @@
 from datetime import date
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from app.core.config import get_settings
+from app.db import SessionLocal
+from app.models import CalculationRun, CashflowEvent, Deal, Portfolio, PortfolioVersion, StoredArtifact, ValidationIssue
 
 
 def payload(count: int = 10):
@@ -23,6 +30,89 @@ def test_generate_registry_and_deal_detail(client):
     detail = client.get(f"/api/deals/{registry['items'][0]['id']}")
     assert detail.status_code == 200
     assert detail.json()["portfolio_id"] == portfolio_id
+
+
+def test_delete_portfolio_removes_dependent_data_and_artifacts(client):
+    generated = client.post("/api/portfolios/generate", json=payload(count=2)).json()
+    portfolio_id = generated["result"]["portfolio_id"]
+    artifacts_root = get_settings().artifacts_dir.resolve()
+
+    with SessionLocal() as db:
+        version = db.scalar(select(PortfolioVersion).where(PortfolioVersion.portfolio_id == portfolio_id))
+        deal = db.scalar(select(Deal).where(Deal.portfolio_version_id == version.id))
+        run = CalculationRun(
+            run_type="valuation",
+            portfolio_version_id=version.id,
+            valuation_date=version.valuation_date,
+            status="running",
+            stage="valuation",
+            args_hash="delete-test",
+        )
+        db.add(run)
+        db.flush()
+        run_id = run.id
+        deal_id = deal.id
+        db.commit()
+
+    blocked = client.delete(f"/api/portfolios/{portfolio_id}")
+    assert blocked.status_code == 409
+    assert blocked.json()["code"] == "PORTFOLIO_RUN_ACTIVE"
+
+    run_directory = artifacts_root / run_id
+    artifact_path = run_directory / "output" / "cashflow.csv"
+    artifact_path.parent.mkdir(parents=True)
+    artifact_path.write_text("deal_id,amount\nTEST,100\n", encoding="utf-8")
+
+    with SessionLocal() as db:
+        run = db.get(CalculationRun, run_id)
+        run.status = "succeeded"
+        run.stage = "completed"
+        db.add(CashflowEvent(
+            run_id=run_id,
+            deal_id=deal_id,
+            business_deal_id="TEST",
+            event_order=1,
+            payment_date=date(2026, 12, 21),
+            payment_type="principal",
+            stream="credit",
+            amount=Decimal("100"),
+            raw_fields={},
+        ))
+        db.add(ValidationIssue(
+            run_id=run_id,
+            deal_id="TEST",
+            severity="warning",
+            code="TEST_WARNING",
+            message="Проверка удаления",
+            source="test",
+        ))
+        artifact = StoredArtifact(
+            run_id=run_id,
+            artifact_type="cashflow",
+            filename=artifact_path.name,
+            relative_path=str(artifact_path.relative_to(artifacts_root)),
+            sha256="0" * 64,
+            size_bytes=artifact_path.stat().st_size,
+        )
+        db.add(artifact)
+        db.commit()
+        artifact_id = artifact.id
+
+    response = client.delete(f"/api/portfolios/{portfolio_id}")
+    assert response.status_code == 204
+    assert response.content == b""
+    assert client.get(f"/api/portfolios/{portfolio_id}").status_code == 404
+    assert client.get(f"/api/deals/{deal_id}").status_code == 404
+    assert client.get(f"/api/runs/{run_id}").status_code == 404
+    assert client.get(f"/api/artifacts/{artifact_id}/download").status_code == 404
+    assert client.delete(f"/api/portfolios/{portfolio_id}").status_code == 404
+    assert not run_directory.exists()
+
+    with SessionLocal() as db:
+        assert db.get(Portfolio, portfolio_id) is None
+        assert db.get(PortfolioVersion, generated["result"]["version_id"]) is None
+        assert db.get(Deal, deal_id) is None
+        assert db.get(CalculationRun, run_id) is None
 
 
 def test_curve_import_is_unit_explicit(client):

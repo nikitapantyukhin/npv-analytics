@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { createColumnHelper, flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table'
-import { ArrowUpRight, ChartSpline, Download, Hash, Layers, Play, TrendingUp, Wallet } from 'lucide-react'
+import { ArrowUpRight, ChartSpline, Download, Hash, Layers, Play, Trash2, TrendingUp, Wallet } from 'lucide-react'
+import { toast } from 'sonner'
 import { api, formatCount, formatDate, formatMoney, formatPercentFromDecimal } from '../lib/api'
 import { runActive, runArtifacts, useTrackedRun, type IndicatorDataset, type Run } from '../lib/calculations'
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Input, KPI, LoadingState, PageHeader, SectionHeader, Select, StatusBadge, Tabs } from '../components/ui'
@@ -13,6 +14,57 @@ type PortfolioDetail = {id: string; name: string; version: {id: string; valuatio
 type Deal = {id: string; deal_id: string; kind: string; discriminator: string; rate_type: string; principal: string; interest_rate: string; maturity_date: string; validation_status: string}
 
 const columnHelper = createColumnHelper<Deal>()
+
+function DeletePortfolioDialog({name, pending, onCancel, onConfirm}: {name: string; pending: boolean; onCancel: () => void; onConfirm: () => void}) {
+  const cancelButton = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    cancelButton.current?.focus()
+  }, [])
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !pending) onCancel()
+    }
+    document.addEventListener('keydown', closeOnEscape)
+    return () => document.removeEventListener('keydown', closeOnEscape)
+  }, [onCancel, pending])
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm px-4"
+      onMouseDown={event => {
+        if (event.target === event.currentTarget && !pending) onCancel()
+      }}
+    >
+      <section
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="delete-portfolio-title"
+        aria-describedby="delete-portfolio-description"
+        className="w-full max-w-[480px] rounded-card bg-card border border-border-strong p-6 shadow-2xl"
+      >
+        <div className="flex items-start gap-4">
+          <span className="grid place-items-center w-11 h-11 rounded-2xl bg-red/12 text-red shrink-0">
+            <Trash2 size={21} strokeWidth={1.8} />
+          </span>
+          <div className="min-w-0">
+            <h2 id="delete-portfolio-title" className="text-[18px] font-bold tracking-tight m-0">Удалить портфель?</h2>
+            <p id="delete-portfolio-description" className="text-muted text-[13px] leading-relaxed mt-2 mb-0">
+              Портфель «<strong className="text-foreground">{name}</strong>», его сделки, расчёты, денежные потоки и файлы результатов будут удалены без возможности восстановления.
+            </p>
+          </div>
+        </div>
+        <div className="flex justify-end gap-2.5 mt-6">
+          <Button ref={cancelButton} variant="secondary" disabled={pending} onClick={onCancel}>Отмена</Button>
+          <Button variant="danger" disabled={pending} onClick={onConfirm}>
+            <Trash2 size={15} /> {pending ? 'Удаление…' : 'Удалить портфель'}
+          </Button>
+        </div>
+      </section>
+    </div>
+  )
+}
 
 export function PortfolioPage() {
   const {portfolioId} = useParams()
@@ -38,6 +90,7 @@ function PortfolioView({portfolioId}: {portfolioId?: string}) {
   const [filters, setFilters] = useState({kind: '', rate_type: '', discriminator: '', validation_status: ''})
   const [history, setHistory] = useState('')
   const [forecast, setForecast] = useState('')
+  const [deleteOpen, setDeleteOpen] = useState(false)
   const portfolios = useQuery({queryKey: ['portfolios'], queryFn: () => api<PortfolioList[]>('/portfolios')})
   const selectedId = portfolioId || portfolios.data?.[0]?.id
   const detail = useQuery({
@@ -72,6 +125,27 @@ function PortfolioView({portfolioId}: {portfolioId?: string}) {
       await queryClient.invalidateQueries({queryKey: ['portfolio', selectedId]})
       await queryClient.invalidateQueries({queryKey: ['runs']})
     },
+  })
+  const deletion = useMutation({
+    mutationFn: () => {
+      if (!selectedId) throw new Error('Портфель не выбран')
+      return api<void>(`/portfolios/${selectedId}`, {method: 'DELETE'})
+    },
+    onSuccess: async () => {
+      const deletedId = selectedId
+      const deletedName = detail.data?.name || 'Портфель'
+      const nextPortfolio = portfolios.data?.find(item => item.id !== deletedId)
+      setDeleteOpen(false)
+      queryClient.removeQueries({predicate: query => query.queryKey.includes(deletedId)})
+      await Promise.all([
+        queryClient.invalidateQueries({queryKey: ['portfolios']}),
+        queryClient.invalidateQueries({queryKey: ['valuations']}),
+        queryClient.invalidateQueries({queryKey: ['runs']}),
+      ])
+      navigate(nextPortfolio ? `/portfolios/${nextPortfolio.id}` : '/portfolios', {replace: true})
+      toast.success('Портфель удалён', {description: deletedName})
+    },
+    onError: error => toast.error('Не удалось удалить портфель', {description: (error as Error).message}),
   })
   const tracked = useTrackedRun(calculation.data)
   const active = tracked.run?.portfolio_version_id === detail.data?.version.id ? tracked.run : undefined
@@ -147,6 +221,15 @@ function PortfolioView({portfolioId}: {portfolioId?: string}) {
         description="Реестр кредитных и депозитных сделок, расчёты и финансовые показатели"
         actions={
           <>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="hover:border-red/40 hover:text-red"
+              aria-haspopup="dialog"
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2 size={14} /> Удалить
+            </Button>
             <a href={`/api/portfolios/${selectedId}/export`}><Button variant="secondary"><Download size={15} /> Экспорт CSV</Button></a>
             <Button variant="primary" size="lg" onClick={() => calculation.mutate()} disabled={calculationPending}>
               <Play size={15} strokeWidth={2.4} /> {calculationPending ? 'Расчёт…' : 'Рассчитать портфель'}
@@ -154,6 +237,14 @@ function PortfolioView({portfolioId}: {portfolioId?: string}) {
           </>
         }
       />
+      {deleteOpen && (
+        <DeletePortfolioDialog
+          name={data.name}
+          pending={deletion.isPending}
+          onCancel={() => setDeleteOpen(false)}
+          onConfirm={() => deletion.mutate()}
+        />
+      )}
       {calculationError && <div className="mb-5"><ErrorState message={calculationError} /></div>}
       {completedFlowsOnly && <p role="status" className="text-lime text-sm">Денежные потоки рассчитаны. Чтобы получить NPV, выберите дисконтную кривую.</p>}
       <div className="flex items-center gap-3 mb-5 flex-wrap">

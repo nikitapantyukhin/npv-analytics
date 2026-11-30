@@ -42,7 +42,7 @@ from app.models import (
 )
 from app.readouts import discount_breakdown, historical_comparison, list_valuations
 from app.schemas import CalculateRequest, CurveImportRequest, GeneratorRequest, HistoricalCompareRequest, MarketScenarioRequest, QuantumCalculationRequest, ScenarioRequest
-from app.services import create_generation_run, import_curve, latest_version
+from app.services import create_generation_run, delete_portfolio, import_curve, latest_version
 
 
 router = APIRouter(prefix="/api")
@@ -166,6 +166,12 @@ def get_portfolio(portfolio_id: str, db: Session = Depends(get_db)) -> dict:
     stats = db.execute(select(Deal.kind, func.count(Deal.id), func.sum(Deal.principal)).where(Deal.portfolio_version_id == version.id).group_by(Deal.kind)).all()
     runs = db.scalars(select(CalculationRun).where(CalculationRun.portfolio_version_id == version.id).order_by(CalculationRun.created_at.desc()).limit(20)).all()
     return {"id": portfolio.id, "name": portfolio.name, "portfolio_type": portfolio.portfolio_type, "created_at": portfolio.created_at, "version": {"id": version.id, "version_no": version.version_no, "valuation_date": version.valuation_date, "config_hash": version.config_hash, "seed": version.seed, "generator_version": version.generator_version, "config": version.config}, "stats": [{"kind": kind, "count": count, "principal": str(principal)} for kind, count, principal in stats], "runs": [run_payload(run) for run in runs]}
+
+
+@router.delete("/portfolios/{portfolio_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_portfolio(portfolio_id: str, db: Session = Depends(get_db)) -> Response:
+    delete_portfolio(db, portfolio_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/portfolios/{portfolio_id}/deals")

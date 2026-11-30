@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import shutil
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from redis import Redis
 from rq import Queue
@@ -17,16 +19,21 @@ from app.domain.generator import GeneratorRequest, config_hash, generate_deals
 from app.models import (
     AuditEvent,
     CalculationRun,
+    CashflowEvent,
     CurvePoint,
     Deal,
     MarketDataSnapshot,
     Portfolio,
     PortfolioVersion,
     StoredArtifact,
+    ValidationIssue,
     utcnow,
 )
 from app.schemas import CurveImportRequest
 from app.db import SessionLocal
+
+
+logger = logging.getLogger(__name__)
 
 
 def stable_hash(value: object) -> str:
@@ -131,6 +138,84 @@ def latest_version(db: Session, portfolio_id: str) -> PortfolioVersion:
     if not version:
         raise DomainError("PORTFOLIO_NOT_FOUND", "Портфель не найден", status_code=404)
     return version
+
+
+def delete_portfolio(db: Session, portfolio_id: str) -> dict[str, int]:
+    """Удалить портфель и все принадлежащие ему расчётные данные."""
+    portfolio = db.get(Portfolio, portfolio_id)
+    if portfolio is None:
+        raise DomainError("PORTFOLIO_NOT_FOUND", "Портфель не найден", status_code=404)
+
+    version_ids = list(db.scalars(
+        select(PortfolioVersion.id).where(PortfolioVersion.portfolio_id == portfolio_id)
+    ))
+    run_ids = list(db.scalars(
+        select(CalculationRun.id).where(CalculationRun.portfolio_version_id.in_(version_ids))
+    )) if version_ids else []
+
+    active_run = db.scalar(
+        select(CalculationRun.id)
+        .where(
+            CalculationRun.id.in_(run_ids),
+            CalculationRun.status.in_(("queued", "running")),
+        )
+        .limit(1)
+    ) if run_ids else None
+    if active_run:
+        raise DomainError(
+            "PORTFOLIO_RUN_ACTIVE",
+            "Нельзя удалить портфель, пока выполняется его расчёт",
+            status_code=409,
+            details={"run_id": active_run},
+            retryable=True,
+        )
+
+    deal_count = db.scalar(
+        select(func.count(Deal.id)).where(Deal.portfolio_version_id.in_(version_ids))
+    ) if version_ids else 0
+
+    if run_ids:
+        db.execute(delete(StoredArtifact).where(StoredArtifact.run_id.in_(run_ids)))
+        db.execute(delete(ValidationIssue).where(ValidationIssue.run_id.in_(run_ids)))
+        db.execute(delete(CashflowEvent).where(CashflowEvent.run_id.in_(run_ids)))
+        db.execute(delete(CalculationRun).where(CalculationRun.id.in_(run_ids)))
+    if version_ids:
+        db.execute(delete(Deal).where(Deal.portfolio_version_id.in_(version_ids)))
+        db.execute(delete(PortfolioVersion).where(PortfolioVersion.id.in_(version_ids)))
+    db.execute(delete(Portfolio).where(Portfolio.id == portfolio_id))
+    log_event(
+        db,
+        "portfolio",
+        "PORTFOLIO_DELETED",
+        f"Удалён портфель {portfolio.name}",
+        details={
+            "portfolio_id": portfolio_id,
+            "portfolio_name": portfolio.name,
+            "version_count": len(version_ids),
+            "deal_count": deal_count or 0,
+            "run_count": len(run_ids),
+        },
+    )
+    db.commit()
+
+    artifacts_root = get_settings().artifacts_dir.resolve()
+    for run_id in run_ids:
+        run_directory = (artifacts_root / run_id).resolve()
+        if artifacts_root not in run_directory.parents:
+            logger.warning("Пропущен небезопасный путь артефактов запуска %s", run_id)
+            continue
+        try:
+            shutil.rmtree(run_directory, ignore_errors=False)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.exception("Не удалось удалить файлы запуска %s", run_id)
+
+    return {
+        "versions": len(version_ids),
+        "deals": deal_count or 0,
+        "runs": len(run_ids),
+    }
 
 
 def import_curve(db: Session, payload: CurveImportRequest) -> MarketDataSnapshot:
