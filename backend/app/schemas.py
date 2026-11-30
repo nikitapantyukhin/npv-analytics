@@ -17,6 +17,18 @@ class CategoryWeights(BaseModel):
         return self
 
 
+class InterestPeriodWeights(BaseModel):
+    monthly: int = Field(default=70, ge=0, le=100)
+    quarterly: int = Field(default=20, ge=0, le=100)
+    end_of_term: int = Field(default=10, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def total_is_100(self):
+        if self.monthly + self.quarterly + self.end_of_term != 100:
+            raise ValueError("Доли периодов выплаты процентов должны составлять 100%")
+        return self
+
+
 class GeneratorRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     portfolio_type: Literal["credit", "deposit", "mixed"] = "mixed"
@@ -30,8 +42,23 @@ class GeneratorRequest(BaseModel):
     max_term_months: int = Field(default=60, ge=1, le=360)
     min_rate_percent: Decimal = Field(default=Decimal("8"), ge=0, le=100)
     max_rate_percent: Decimal = Field(default=Decimal("24"), ge=0, le=100)
+    min_float_margin_percent: Decimal = Field(default=Decimal("1"), ge=0, le=100)
+    max_float_margin_percent: Decimal = Field(default=Decimal("5"), ge=0, le=100)
     fixed_share: int = Field(default=70, ge=0, le=100)
-    schedules: CategoryWeights = CategoryWeights()
+    cap_floor_share: int = Field(default=50, ge=0, le=100)
+    min_floor_rate_percent: Decimal = Field(default=Decimal("4"), ge=0, le=100)
+    max_floor_rate_percent: Decimal = Field(default=Decimal("8"), ge=0, le=100)
+    min_cap_rate_percent: Decimal = Field(default=Decimal("15"), ge=0, le=100)
+    max_cap_rate_percent: Decimal = Field(default=Decimal("30"), ge=0, le=100)
+    schedules: CategoryWeights = Field(default_factory=CategoryWeights)
+    interest_periods: InterestPeriodWeights = Field(default_factory=InterestPeriodWeights)
+    principal_period_months: Literal[1, 3] = 1
+    repricing_period_months: Literal[1, 3] = 1
+    payment_day: int = 15
+    act365_share: int = Field(default=70, ge=0, le=100)
+    max_deal_age_months: int = Field(default=60, ge=0, le=360)
+    prepayment_share: int = Field(default=0, ge=0, le=100)
+    subsidy_share: int = Field(default=0, ge=0, le=100)
     amount_distribution: Literal["uniform", "normal", "lognormal"] = "lognormal"
     idempotency_key: str | None = Field(default=None, max_length=120)
 
@@ -42,7 +69,17 @@ class GeneratorRequest(BaseModel):
         if self.min_term_months > self.max_term_months:
             raise ValueError("Минимальный срок должен быть не больше максимального")
         if self.min_rate_percent > self.max_rate_percent:
-            raise ValueError("Минимальная ставка должна быть не больше максимальной")
+            raise ValueError("Минимальная FIXED-ставка должна быть не больше максимальной")
+        if self.min_float_margin_percent > self.max_float_margin_percent:
+            raise ValueError("Минимальная FLOAT-маржа должна быть не больше максимальной")
+        if self.min_floor_rate_percent > self.max_floor_rate_percent:
+            raise ValueError("Минимальный floor должен быть не больше максимального")
+        if self.min_cap_rate_percent > self.max_cap_rate_percent:
+            raise ValueError("Минимальный cap должен быть не больше максимального")
+        if self.max_floor_rate_percent >= self.min_cap_rate_percent:
+            raise ValueError("Верхняя граница floor должна быть ниже нижней границы cap")
+        if self.payment_day != -1 and not 1 <= self.payment_day <= 28:
+            raise ValueError("День платежа должен быть от 1 до 28 либо -1 для конца месяца")
         if self.portfolio_type == "credit" and self.credit_share != 100:
             self.credit_share = 100
         if self.portfolio_type == "deposit" and self.credit_share != 0:

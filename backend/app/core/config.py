@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     nosnitches_sha: str = "77ca4571e2b355b75919efa6259b9e559c9d1121"
     quantum_sha: str = "3f0bbfee881014f2101a5beaca65d95a32156817"
-    generator_version: str = "npv-generator/1.0.0"
+    generator_version: str = "npv-generator/2.0.0"
     valuation_method: str = "NPV-CONTINUOUS-ZERO-ACT365-v1"
 
     @property

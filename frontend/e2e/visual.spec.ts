@@ -7,7 +7,11 @@ test.beforeAll(async ({request}) => {
   let portfolios = await (await request.get('/api/portfolios')).json()
   if (!portfolios.length) {
     const generated = await (await request.post('/api/portfolios/generate', {data: {name: 'Визуальная проверка', portfolio_type: 'mixed', count: 100, valuation_date: '2026-11-21', seed: 42, credit_share: 70, fixed_share: 100}})).json()
-    portfolioId = generated.result.portfolio_id
+    await expect.poll(async () => {
+      const run = await (await request.get(`/api/runs/${generated.run_id}`)).json()
+      portfolioId = run.result?.portfolio_id
+      return run.status
+    }, {timeout: 30_000}).toBe('succeeded')
     const knownCurves = await (await request.get('/api/curves')).json()
     const curve = knownCurves[0] || await (await request.post('/api/curves/import', {data: {source: 'educational_reference', trade_date: '2026-11-21', convention: 'continuous_zero_rate_ACT365', points: [{bucket_code: '1d', tenor_years: '0.0027', rate_percent: '10'}, {bucket_code: '30y', tenor_years: '30', rate_percent: '12'}]}})).json()
     const calculated = await (await request.post(`/api/portfolios/${portfolioId}/calculate`, {data: {snapshot_id: curve.id}})).json()
