@@ -44,6 +44,7 @@ npm run dev
 
 ```bash
 .venv/bin/pytest backend/tests
+(cd services/curve-engine && PYTHONPATH=src ../../.venv/bin/pytest)
 (cd frontend && npm run test && npm run build && npx playwright test)
 docker compose config
 ```

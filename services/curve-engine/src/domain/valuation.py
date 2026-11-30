@@ -1,12 +1,14 @@
 """
-Расчёт NPV, NII и ЭКпрбк по сценариям.
+Расчёт PV, NPV, NII и ЭКпрбк по сценариям.
 
 Договорённости, как в эталонном расчёте:
   * ставки в процентах (13.27 значит 13.27%);
   * поток попадает в свой бакет и дисконтируется по ставке этого бакета
-    на срок его середины: 100 / (1 + ставка/100)^срок;
+    на фактический срок платежа: 100 / (1 + ставка/100)^срок;
   * сумма позиции: актив со знаком "+", пассив со знаком "-".
 """
+import math
+
 from domain.constants import BUCKETS, Bucket
 
 
@@ -20,7 +22,26 @@ def bucket_for(years: float) -> Bucket:
 
 def discount_factor(rate_percent: float, years: float) -> float:
     """Коэффициент дисконтирования: 1 / (1 + r)^t."""
-    return 1 / (1 + rate_percent / 100) ** years
+    rate = float(rate_percent)
+    term = float(years)
+    if not math.isfinite(rate) or rate <= -100:
+        raise ValueError("Ставка дисконтирования должна быть конечной и выше -100%")
+    if not math.isfinite(term) or term < 0:
+        raise ValueError("Срок дисконтирования должен быть конечным и неотрицательным")
+    factor = 1 / (1 + rate / 100) ** term
+    if not math.isfinite(factor):
+        raise ValueError("Не удалось получить конечный дисконт-фактор")
+    return factor
+
+
+def _rate_for_bucket(rates: dict[str, float], bucket_code: str) -> float:
+    try:
+        rate = float(rates[bucket_code])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Нет корректной ставки для бакета {bucket_code}") from exc
+    if not math.isfinite(rate):
+        raise ValueError(f"Ставка бакета {bucket_code} должна быть конечной")
+    return rate
 
 
 def build_cash_flows(position) -> list[tuple[int, float]]:
@@ -52,8 +73,10 @@ def calculate_npv(positions, rates: dict[str, float]) -> float:
     npv = 0.0
     for position in positions:
         for months, amount in build_cash_flows(position):
-            bucket = bucket_for(months / 12)
-            npv += amount * discount_factor(rates[bucket.code], bucket.tenor_years)
+            payment_years = months / 12
+            bucket = bucket_for(payment_years)
+            rate = _rate_for_bucket(rates, bucket.code)
+            npv += amount * discount_factor(rate, payment_years)
     return npv
 
 
@@ -72,7 +95,10 @@ def calculate_nii(positions, base_rates: dict[str, float], scenario_rates: dict[
         repricing_months = position.repricing_months
         if repricing_months < 12:
             code = bucket_for(repricing_months / 12).code
-            rate_change = scenario_rates[code] - base_rates[code]
+            rate_change = (
+                _rate_for_bucket(scenario_rates, code)
+                - _rate_for_bucket(base_rates, code)
+            )
             months_after_repricing = 12 - repricing_months
             nii += amount * rate_change / 100 * months_after_repricing / 12
     return nii
@@ -109,6 +135,8 @@ def find_economic_capital(scenario_results: list[dict]) -> dict | None:
     if not scenario_results:
         return None
     worst = min(scenario_results, key=lambda result: result["delta_npv"])
+    if worst["delta_npv"] >= 0:
+        return None
     return {
         "scenario_code": worst["code"],
         "scenario_name": worst["name"],

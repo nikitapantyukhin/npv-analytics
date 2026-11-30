@@ -48,10 +48,12 @@ class ExcelDiscountingTests(unittest.TestCase):
     def test_steepener_row_9(self):
         self.check(EXCEL_STEEPENER, EXCEL_STEEPENER_PV)
 
-    def test_npv_uses_bucket_rate_and_middle(self):
+    def test_npv_uses_bucket_rate_and_payment_term(self):
         # Единственный поток на 3 года попадает в бакет 3y
         self.assertAlmostEqual(
-            calculate_npv([position(100, 0, 36)], EXCEL_BASE), EXCEL_BASE_PV[8], delta=1e-4
+            calculate_npv([position(100, 0, 36)], EXCEL_BASE),
+            100 * discount_factor(EXCEL_BASE["3y"], 3),
+            delta=1e-4,
         )
 
 

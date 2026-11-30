@@ -188,7 +188,14 @@ class EndToEnd(ApiTestCase):
         self.with_demo_portfolio()
         first = self.client.get("/api/v1/results").json()
         self.calculate()
-        self.assertEqual(self.client.get("/api/v1/results").json(), first)
+        second = self.client.get("/api/v1/results").json()
+        # Каждый импорт создаёт новую immutable-версию, поэтому идентификатор
+        # меняется, а финансовый результат на тех же входах остаётся тем же.
+        self.assertNotEqual(second["snapshot_id"], first["snapshot_id"])
+        self.assertEqual(
+            {k: v for k, v in second.items() if k != "snapshot_id"},
+            {k: v for k, v in first.items() if k != "snapshot_id"},
+        )
 
     def test_moex_csv_has_all_points_and_fractions(self):
         snapshot_id = self.calculate().json()["id"]

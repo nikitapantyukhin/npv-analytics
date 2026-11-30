@@ -17,6 +17,8 @@ def get_results(snapshot_id: int | None = None, db: Session = Depends(get_db)):
         snapshot = curve_repo.get_snapshot(db, snapshot_id)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Snapshot not found")
+    if snapshot.status != "built":
+        raise HTTPException(status_code=409, detail="Snapshot is not built")
 
     positions = portfolio_repo.list_positions(db)
     if not positions:

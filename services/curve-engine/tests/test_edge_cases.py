@@ -39,8 +39,8 @@ class KnownBugs(unittest.TestCase):
                     discount_factor(rate, 0.875)
 
     def test_npv_is_always_a_real_number(self):
-        npv = calculate_npv([position(100, 10, 12)], flat(-150))
-        self.assertNotIsInstance(npv, complex)
+        with self.assertRaises(ValueError):
+            calculate_npv([position(100, 10, 12)], flat(-150))
 
     def test_economic_capital_is_not_a_gain(self):
         """Если все сценарии прибыльны, «ЭК» не должен быть положительным числом."""
@@ -58,9 +58,8 @@ class KnownBugs(unittest.TestCase):
     def test_par_bond_on_flat_curve_is_worth_par(self):
         """
         Облигация с купоном 10% при плоской кривой 10% должна стоить номинал.
-        Сейчас дисконтирование идёт на середину бакета (0.875 года вместо 1),
-        поэтому NPV завышен. Это соглашение эталонного Excel, но его надо
-        согласовать с заказчиком и записать в документацию.
+        Ставка выбирается по бакету, но дисконтирование выполняется на
+        фактическую дату каждого платежа.
         """
         npv = calculate_npv([position(1000, 10, 36)], flat(10))
         self.assertAlmostEqual(npv, 1000, delta=5)
@@ -137,8 +136,8 @@ class ScenarioOracle(unittest.TestCase):
 class ValuationOracle(unittest.TestCase):
     def test_hand_calculated_bullet_loan(self):
         # 1000 под 10% на 3 года: потоки 100 (12м), 100 (24м), 1100 (36м)
-        # бакеты 1y (0.875), 2y (1.75), 3y (2.5), плоская ставка 10%
-        expected = 100 / 1.1 ** 0.875 + 100 / 1.1 ** 1.75 + 1100 / 1.1 ** 2.5
+        # Ставки берутся из бакетов 1y, 2y и 3y, сроки — фактические 1, 2 и 3 года.
+        expected = 100 / 1.1 + 100 / 1.1 ** 2 + 1100 / 1.1 ** 3
         self.assertAlmostEqual(calculate_npv([position(1000, 10, 36)], flat(10)), expected, places=9)
 
     def test_zero_rate_npv_equals_sum_of_flows(self):

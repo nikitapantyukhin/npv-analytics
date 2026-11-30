@@ -1,4 +1,4 @@
-FROM rust:1.85-bookworm AS cfgen-builder
+FROM rust:1.85.0-bookworm AS cfgen-builder
 COPY services/cashflow-engine/engine /src/cashflow-engine/engine
 WORKDIR /src/cashflow-engine/engine
 RUN cargo build --locked --release -p cfgen

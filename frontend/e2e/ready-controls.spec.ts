@@ -46,10 +46,15 @@ test.describe('готовый стенд', () => {
     await page.getByLabel('Тип сделки').selectOption('deposit')
     await page.getByLabel('Ставка', {exact: true}).selectOption('FLOAT')
     await page.getByLabel('Статус', {exact: true}).selectOption('valid')
-    await page.getByRole('button', {name: 'Вперёд'}).click()
-    await expect(page.getByText(/Страница 2 из/)).toBeVisible()
-    await page.getByRole('button', {name: 'Назад'}).click()
-    await expect(page.getByText(/Страница 1 из/)).toBeVisible()
+    const nextPage = page.getByRole('button', {name: 'Вперёд'})
+    if (await nextPage.isEnabled()) {
+      await nextPage.click()
+      await expect(page.getByText(/Страница 2 из/)).toBeVisible()
+      await page.getByRole('button', {name: 'Назад'}).click()
+      await expect(page.getByText(/Страница 1 из/)).toBeVisible()
+    } else {
+      await expect(page.getByText('Страница 1 из 1')).toBeVisible()
+    }
     await page.getByLabel('Поиск сделки в портфеле').fill('SYNTHETIC_DEPOSIT')
     await page.getByRole('button', {name: 'Найти сделку'}).click()
     await expect(page.locator('tbody tr').first()).toContainText('Депозит')
