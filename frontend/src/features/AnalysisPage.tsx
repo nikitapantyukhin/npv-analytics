@@ -8,6 +8,7 @@ import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, Input, 
 import { Chart } from '../components/charts/Chart'
 import { chartColors } from '../components/charts/chartTheme'
 import { cn } from '../lib/utils'
+import { formatScenarioName, formatScenarioText } from '../lib/scenarios'
 
 type Portfolio = {id: string; name: string; version: {id?: string; valuation_date: string}; last_run?: Run}
 type Explanation = {headline: string; text: string; primary_factor?: string | null}
@@ -18,7 +19,7 @@ function ExplanationCard({explanation, note}: {explanation?: Explanation; note?:
     <Info size={18} className="text-lime shrink-0 mt-0.5" strokeWidth={2} />
     <div>
       <b className="text-sm">{explanation.headline}</b>
-      <p className="text-[12px] leading-relaxed text-muted mt-1.5 mb-0">{explanation.text}</p>
+      <p className="text-[12px] leading-relaxed text-muted mt-1.5 mb-0">{formatScenarioText(explanation.text)}</p>
       {note && <p className="text-[11px] leading-relaxed text-faint mt-2 mb-0">{note}</p>}
     </div>
   </div>
@@ -26,7 +27,7 @@ function ExplanationCard({explanation, note}: {explanation?: Explanation; note?:
 
 function WaterfallChart({result}: {result: Record<string, unknown>}) {
   const rows = Array.isArray(result.waterfall) ? (result.waterfall as Record<string, string>[]) : []
-  const categories = ['NPV до', ...rows.map(row => row.factor), 'NPV после']
+  const categories = ['NPV до', ...rows.map(row => formatScenarioText(row.factor)), 'NPV после']
   const base = Number(result.base_npv)
   const after = Number(result.scenario_npv)
   const totals = [base, ...rows.map(row => Number(row.npv_after))]
@@ -55,7 +56,7 @@ function WaterfallChart({result}: {result: Record<string, unknown>}) {
             if (index === 0) return `NPV до<br/><b>${formatMoney(base)}</b>`
             if (index === categories.length - 1) return `NPV после<br/><b>${formatMoney(after)}</b>`
             const row = rows[index - 1]
-            return `${row.factor}<br/>Вклад: <b>${formatMoney(row.contribution)}</b><br/>NPV после шага: ${formatMoney(row.npv_after)}`
+            return `${formatScenarioText(row.factor)}<br/>Вклад: <b>${formatMoney(row.contribution)}</b><br/>NPV после шага: ${formatMoney(row.npv_after)}`
           },
         },
         series: [
@@ -157,7 +158,7 @@ export function AnalysisPage() {
                   resetScenario()
                 }}>
                   <option value="">Нет полного NPV</option>
-                  {completeRuns.map(run => <option value={run.run_id} key={run.run_id}>{run.run_id.slice(0, 8)} · {formatMoney(String(run.result?.npv))}{run.inputs?.forecast_id ? ' · с прогнозом CBKEY1M' : ''}</option>)}
+                  {completeRuns.map(run => <option value={run.run_id} key={run.run_id}>{formatDate(run.valuation_date || run.created_at?.slice(0, 10))} · {formatMoney(String(run.result?.npv))}{run.inputs?.forecast_id ? ' · с прогнозом CBKEY1M' : ''}</option>)}
                 </Select>
               </Field>
               <div className="border-t border-border my-5" />
@@ -176,13 +177,13 @@ export function AnalysisPage() {
                   <Field label="Стресс кривой MOEX" className="mb-4">
                     <Select aria-label="Стресс кривой MOEX" value={selectedDiscount} onChange={event => setDiscountScenario(event.target.value)}>
                       <option value="">{discountOptions.length ? 'Базовая кривая' : 'Для снимка нет сохранённых стрессов'}</option>
-                      {discountOptions.map(code => <option key={code} value={code}>{code}</option>)}
+                      {discountOptions.map(code => <option key={code} value={code}>{formatScenarioName(code)}</option>)}
                     </Select>
                   </Field>
                   <Field label="Стресс прогноза CBKEY1M">
                     <Select aria-label="Стресс прогноза CBKEY1M" value={selectedIndicator} onChange={event => setIndicatorScenario(event.target.value)}>
                       <option value="">{indicatorOptions.length ? 'Базовый прогноз' : 'Для базового прогона нет стрессов прогноза'}</option>
-                      {indicatorOptions.map(code => <option key={code} value={code}>{code}</option>)}
+                      {indicatorOptions.map(code => <option key={code} value={code}>{formatScenarioName(code)}</option>)}
                     </Select>
                   </Field>
                 </>
@@ -234,7 +235,7 @@ export function AnalysisPage() {
                 <tbody>
                   {(result.waterfall as Record<string, string>[]).map((row, index) => (
                     <tr key={index} className="hover:bg-white/3 transition-colors">
-                      <td className="border-b border-border px-3 py-3 text-[12.5px]">{row.factor}</td>
+                      <td className="border-b border-border px-3 py-3 text-[12.5px]">{formatScenarioText(row.factor)}</td>
                       <td className="border-b border-border px-3 py-3 text-[12.5px] tnum">{formatMoney(row.npv_before)}</td>
                       <td className="border-b border-border px-3 py-3 text-[12.5px] tnum">{formatMoney(row.npv_after)}</td>
                       <td className={cn('border-b border-border px-3 py-3 text-[12.5px] tnum font-semibold', Number(row.contribution) < 0 ? 'text-red' : 'text-lime')}>{formatMoney(row.contribution)}</td>
@@ -288,13 +289,13 @@ function Historical() {
           <Field label="Первый расчёт">
             <Select aria-label="Первый исторический расчёт" value={first?.run_id || ''} onChange={event => {setFirst(event.target.value); comparison.reset()}}>
               <option value="" disabled>Нет более раннего расчёта</option>
-              {earlier.map(item => <option key={item.run_id} value={item.run_id}>{formatDate(item.valuation_date)} · {item.portfolio_name} · {item.run_id.slice(0, 8)}</option>)}
+              {earlier.map(item => <option key={item.run_id} value={item.run_id}>{formatDate(item.valuation_date)} · {item.portfolio_name} · {formatMoney(item.npv)}</option>)}
             </Select>
           </Field>
           <Field label="Второй расчёт">
             <Select aria-label="Второй исторический расчёт" value={last?.run_id || ''} onChange={event => {setLast(event.target.value); comparison.reset()}}>
               <option value="" disabled>Нет расчёта</option>
-              {saved.data?.map(item => <option key={item.run_id} value={item.run_id}>{formatDate(item.valuation_date)} · {item.portfolio_name} · {item.run_id.slice(0, 8)}</option>)}
+              {saved.data?.map(item => <option key={item.run_id} value={item.run_id}>{formatDate(item.valuation_date)} · {item.portfolio_name} · {formatMoney(item.npv)}</option>)}
             </Select>
           </Field>
         </div>

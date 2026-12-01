@@ -6,6 +6,7 @@ import { ArrowUpRight, ChartSpline, Download, Hash, Layers, Play, Trash2, Trendi
 import { toast } from 'sonner'
 import { api, formatCount, formatDate, formatMoney, formatPercentFromDecimal } from '../lib/api'
 import { runActive, runArtifacts, useTrackedRun, type IndicatorDataset, type Run } from '../lib/calculations'
+import { formatCurveSource, uniqueCurveSnapshots, type CurveSummary } from '../lib/curves'
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Input, KPI, LoadingState, PageHeader, SectionHeader, Select, StatusBadge, Tabs } from '../components/ui'
 import { cn } from '../lib/utils'
 
@@ -104,14 +105,14 @@ function PortfolioView({portfolioId}: {portfolioId?: string}) {
     queryFn: () => api<{items: Deal[]; total: number; pages: number}>(`/portfolios/${selectedId}/deals?${dealParams}`),
     enabled: !!selectedId && tab === 'deals',
   })
-  const curves = useQuery({queryKey: ['curves'], queryFn: () => api<{id: string; source: string; trade_date: string}[]>('/curves')})
+  const curves = useQuery({queryKey: ['curves'], queryFn: () => api<CurveSummary[]>('/curves')})
   const histories = useQuery({queryKey: ['indicator-history'], queryFn: () => api<IndicatorDataset[]>('/data/key-rates')})
   const forecasts = useQuery({queryKey: ['indicator-forecasts'], queryFn: () => api<IndicatorDataset[]>('/data/key-rate-forecasts')})
   const eligibleForecasts = forecasts.data?.filter(item => item.valuation_date === detail.data?.version.valuation_date && item.scenarios.includes('base')) ?? []
   const eligibleHistories = histories.data?.filter(item => detail.data && item.first_date <= detail.data.version.valuation_date) ?? []
   const chosenForecast = eligibleForecasts.some(item => item.id === forecast) ? forecast : ''
   const chosenHistory = eligibleHistories.some(item => item.id === history) ? history : ''
-  const eligibleCurves = curves.data?.filter(item => detail.data && item.trade_date <= detail.data.version.valuation_date) ?? []
+  const eligibleCurves = uniqueCurveSnapshots(curves.data?.filter(item => detail.data && item.trade_date <= detail.data.version.valuation_date) ?? [])
   const chosenSnapshot = eligibleCurves.some(item => item.id === snapshot) || snapshot === 'cashflows' ? snapshot : 'auto'
   const calculation = useMutation({
     mutationFn: () => api<Run>(`/portfolios/${selectedId}/calculate`, {
@@ -264,7 +265,7 @@ function PortfolioView({portfolioId}: {portfolioId?: string}) {
           <Select aria-label="Снимок дисконтной кривой" value={chosenSnapshot} onChange={event => {setSnapshot(event.target.value); calculation.reset()}}>
             <option value="auto">Автоматически · рыночная кривая для NPV</option>
             <option value="cashflows">Только денежные потоки</option>
-            {eligibleCurves.map(item => <option value={item.id} key={item.id}>{item.trade_date} · {item.source}</option>)}
+            {eligibleCurves.map(item => <option value={item.id} key={item.id}>{item.trade_date} · {formatCurveSource(item.source)}</option>)}
           </Select>
         </div>
         <div className="min-w-[250px]">

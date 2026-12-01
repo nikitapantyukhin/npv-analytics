@@ -5,6 +5,8 @@ import { toast } from 'sonner'
 import { ArrowRight, ChartSpline, Check, CircleAlert, Download, FileUp, Play, Plug, RefreshCw, ShieldCheck, Timer } from 'lucide-react'
 import { api, formatDate } from '../lib/api'
 import { runActive, type IndicatorDataset, type Run } from '../lib/calculations'
+import { formatCurveSource } from '../lib/curves'
+import { formatScenarioName } from '../lib/scenarios'
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, Input, KPI, PageHeader, SectionHeader, StatusBadge, Tabs } from '../components/ui'
 import { cn } from '../lib/utils'
 
@@ -69,12 +71,12 @@ function Connections({status, check, pending}: {status?: Status; check: (value: 
       </div>
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
         <Service name="nosnitches-cashflow" description="Денежные потоки, графики платежей, диагностика" technology="Rust · cfgen" method="CLI / локальный бинарник" status={status?.nosnitches.status} sha={status?.nosnitches.sha} detail={status?.nosnitches.checksum ? `SHA-256 бинарника ${status.nosnitches.checksum}` : status?.nosnitches.binary} check={() => check('cashflows')} pending={pending} />
-        <Service name="QuantumTeam" description="Базовые и сценарные процентные кривые" technology="Python · FastAPI" method="HTTP / REST" status={status?.quantum.status} sha={status?.quantum.sha} detail={status?.quantum.error || status?.quantum.base_url} check={() => check('curves')} pending={pending} />
+        <Service name="Модуль кривых" description="Базовые и сценарные процентные кривые" technology="Python · FastAPI" method="HTTP / REST" status={status?.quantum.status} sha={status?.quantum.sha} detail={status?.quantum.error || status?.quantum.base_url} check={() => check('curves')} pending={pending} />
       </div>
       <Card>
         <CardHeader title="Цепочка обработки данных" />
         <div className="flex items-center justify-between gap-3 max-lg:overflow-x-auto">
-          {[{label: 'Генератор', sub: 'Наш модуль'}, {label: 'Денежные потоки', sub: 'nosnitches'}, {label: 'Кривые ставок', sub: 'QuantumTeam'}, {label: 'NPV + факторы', sub: 'Наш backend'}].map((stage, index, list) => (
+          {[{label: 'Генератор', sub: 'Наш модуль'}, {label: 'Денежные потоки', sub: 'nosnitches'}, {label: 'Кривые ставок', sub: 'Модуль кривых'}, {label: 'NPV + факторы', sub: 'Наш backend'}].map((stage, index, list) => (
             <div key={stage.label} className="contents">
               <div className="flex-1 min-w-[150px] rounded-panel bg-card2 border border-border px-3 py-4 text-center text-[12.5px] font-semibold">
                 {stage.label}
@@ -229,7 +231,7 @@ function Sources() {
             {curves.data?.map(item => (
               <tr key={item.id} className="hover:bg-white/3 transition-colors">
                 <td className="border-b border-border px-3 py-3 text-[12.5px]">Кривая дисконтирования</td>
-                <td className="border-b border-border px-3 py-3 text-[12px] text-muted">{item.source}</td>
+                <td className="border-b border-border px-3 py-3 text-[12px] text-muted">{formatCurveSource(item.source)}</td>
                 <td className="border-b border-border px-3 py-3 text-[12px] tnum text-muted">{item.id.slice(0, 8)}</td>
                 <td className="border-b border-border px-3 py-3 text-[12.5px] tnum">{item.point_count}</td>
                 <td className="border-b border-border px-3 py-3"><StatusBadge status="Доступно" /></td>
@@ -241,7 +243,7 @@ function Sources() {
                 <td className="border-b border-border px-3 py-3 text-[12px] text-muted">{item.source}</td>
                 <td className="border-b border-border px-3 py-3 text-[12px] tnum text-muted" title={item.sha256}>{item.id.slice(0, 8)}</td>
                 <td className="border-b border-border px-3 py-3 text-[12.5px] tnum">{item.rows}</td>
-                <td className="border-b border-border px-3 py-3 text-[12px]">{item.scenarios.join(', ') || `${item.first_date} · ${item.last_date}`}</td>
+                <td className="border-b border-border px-3 py-3 text-[12px]">{item.scenarios.map(formatScenarioName).join(', ') || `${item.first_date} · ${item.last_date}`}</td>
               </tr>
             ))}
             {!portfolios.data?.length && !curves.data?.length && !rateDatasets.length && (
@@ -305,9 +307,9 @@ function Runs({smoke, pending, generationOnly}: {smoke: () => void; pending: boo
                         {item.market_snapshot_id && <span title={item.market_snapshot_id}>Снимок {item.market_snapshot_id.slice(0, 8)}</span>}
                         {item.inputs?.history_id && <span title={item.inputs.history_sha256 ?? undefined}>История {item.inputs.history_id.slice(0, 8)}</span>}
                         {item.inputs?.forecast_id && <span title={item.inputs.forecast_sha256 ?? undefined}>Прогноз {item.inputs.forecast_id.slice(0, 8)}</span>}
-                        {item.inputs?.indicator_scenario && <span>CBKEY1M {item.inputs.indicator_scenario}</span>}
+                        {item.inputs?.indicator_scenario && <span>CBKEY1M {formatScenarioName(item.inputs.indicator_scenario)}</span>}
                         {item.inputs?.indicator_mode === 'H3' && <span>CBKEY1M по правилу H3</span>}
-                        {item.inputs?.discount_scenario && <span>MOEX {item.inputs.discount_scenario}</span>}
+                        {item.inputs?.discount_scenario && <span>MOEX {formatScenarioName(item.inputs.discount_scenario)}</span>}
                         {item.method_version && <span>{item.method_version}</span>}
                       </div>
                       {Array.isArray(item.result?.artifacts) && (

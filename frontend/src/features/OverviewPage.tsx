@@ -3,12 +3,12 @@ import { Link } from 'react-router-dom'
 import { Activity, ArrowRight, Briefcase, ChartSpline, Hash, Plus, Wallet } from 'lucide-react'
 import { api, formatCount, formatDate, formatMoney } from '../lib/api'
 import { useValuations } from '../lib/calculations'
-import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, KPI, LoadingState, PageHeader, StatusBadge } from '../components/ui'
+import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, KPI, LoadingState, PageHeader } from '../components/ui'
 import { Chart } from '../components/charts/Chart'
 import { chartColors, limeAreaSeries } from '../components/charts/chartTheme'
 import { cn } from '../lib/utils'
+import { formatScenarioText } from '../lib/scenarios'
 
-type Capability = {code: string; name: string; status: string; reason?: string}
 type Portfolio = {id: string; name: string; version: {deal_count: number; credit_count: number; deposit_count: number}; last_run?: {type: string; status: string; result?: Record<string, unknown>}}
 
 function StructureBar({label, value, color}: {label: string; value: number; color: string}) {
@@ -27,7 +27,6 @@ function StructureBar({label, value, color}: {label: string; value: number; colo
 
 export function OverviewPage() {
   const portfolios = useQuery({queryKey: ['portfolios'], queryFn: () => api<Portfolio[]>('/portfolios')})
-  const capabilities = useQuery({queryKey: ['capabilities'], queryFn: () => api<{capabilities: Capability[]}>('/capabilities')})
   const portfolio = portfolios.data?.[0]
   const valuations = useValuations(portfolio?.id, !!portfolio)
   if (portfolios.isLoading) return <LoadingState />
@@ -44,7 +43,7 @@ export function OverviewPage() {
       <PageHeader
         crumb="ОБЗОР ПОРТФЕЛЯ"
         title="Обзор портфеля"
-        description="Финансовые показатели, динамика NPV и состояние аналитической платформы"
+        description="Финансовые показатели, динамика NPV и структура портфеля"
         actions={<Link to="/generator"><Button variant="primary" size="lg"><Plus size={17} strokeWidth={2.2} /> Создать портфель</Button></Link>}
       />
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-5">
@@ -53,10 +52,10 @@ export function OverviewPage() {
         <KPI icon={Briefcase} label="Текущий портфель" value={<span className="text-[19px] leading-tight">{portfolio?.name || '—'}</span>} sub={portfolio ? `ID ${portfolio.id.slice(0, 8)}` : 'Нет сохранённых версий'} />
         <KPI icon={Activity} label="Последний расчёт" value={portfolio?.last_run?.status || '—'} sub={portfolio?.last_run ? portfolio.last_run.type : 'Расчёты ещё не запускались'} />
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-[1.75fr_1fr] gap-5 mb-5">
+      <div className="mb-5">
         <Card>
           <CardHeader title="Динамика NPV" side={<Badge tone="outline">Сохранённые расчёты</Badge>} />
-          {valuations.error ? <ErrorState message={valuations.error.message} /> : history.length ? <Chart height={260} option={{
+          {valuations.error ? <ErrorState message={valuations.error.message} /> : history.length ? <Chart height={300} option={{
             xAxis: {type: 'category', data: history.map(item => formatDate(item.valuation_date))},
             tooltip: {trigger: 'axis', valueFormatter: value => formatMoney(Number(value))},
             series: [limeAreaSeries('NPV', history.map(item => Number(item.npv)), {showSymbol: true})],
@@ -65,6 +64,32 @@ export function OverviewPage() {
             title="Нет сохранённых оценок"
             text="Рассчитайте портфель с кривой, чтобы увидеть его NPV"
           />}
+        </Card>
+      </div>
+      <div className="grid grid-cols-1 xl:grid-cols-[0.9fr_1.1fr] gap-5">
+        <Card>
+          <CardHeader title="Последний факторный анализ" side={<Badge tone="outline">Только сохранённый результат</Badge>} />
+          {hasScenario ? (
+            <div className="py-3">
+              <div className="flex items-center justify-between gap-4 flex-wrap">
+                <div>
+                  <span className="block text-[11px] text-faint mb-1.5">NPV до</span>
+                  <strong className="text-[22px] tnum">{formatMoney(String(result.base_npv))}</strong>
+                </div>
+                <ArrowRight size={26} className="text-faint shrink-0" />
+                <div>
+                  <span className="block text-[11px] text-faint mb-1.5">NPV после</span>
+                  <strong className="text-[22px] tnum">{formatMoney(String(result.scenario_npv))}</strong>
+                </div>
+                <span className={cn('text-[19px] font-bold tnum', Number(result.delta_npv) < 0 ? 'text-red' : 'text-lime')}>
+                  {formatMoney(String(result.delta_npv))}
+                </span>
+              </div>
+              {typeof (result.explanation as {headline?: unknown} | undefined)?.headline === 'string' && <p className="text-[12px] text-muted leading-relaxed mt-4 mb-0">{String((result.explanation as {headline: string}).headline)}. {formatScenarioText(String((result.explanation as {text?: string}).text || ''))}</p>}
+            </div>
+          ) : (
+            <EmptyState compact title="Сценариев ещё нет" text="Выполните полный NPV и примените рыночные или договорные факторы" />
+          )}
         </Card>
         <Card>
           <CardHeader title="Структура портфеля" side="По количеству сделок" />
@@ -116,43 +141,6 @@ export function OverviewPage() {
           ) : (
             <EmptyState compact title="Нет портфеля" text="Генератор создаст воспроизводимый набор сделок" />
           )}
-        </Card>
-      </div>
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-        <Card>
-          <CardHeader title="Последний факторный анализ" side={<Badge tone="outline">Только сохранённый результат</Badge>} />
-          {hasScenario ? (
-            <div className="py-3">
-              <div className="flex items-center justify-between gap-4 flex-wrap">
-                <div>
-                  <span className="block text-[11px] text-faint mb-1.5">NPV до</span>
-                  <strong className="text-[22px] tnum">{formatMoney(String(result.base_npv))}</strong>
-                </div>
-                <ArrowRight size={26} className="text-faint shrink-0" />
-                <div>
-                  <span className="block text-[11px] text-faint mb-1.5">NPV после</span>
-                  <strong className="text-[22px] tnum">{formatMoney(String(result.scenario_npv))}</strong>
-                </div>
-                <span className={cn('text-[19px] font-bold tnum', Number(result.delta_npv) < 0 ? 'text-red' : 'text-lime')}>
-                  {formatMoney(String(result.delta_npv))}
-                </span>
-              </div>
-              {typeof (result.explanation as {headline?: unknown} | undefined)?.headline === 'string' && <p className="text-[12px] text-muted leading-relaxed mt-4 mb-0">{String((result.explanation as {headline: string}).headline)}. {String((result.explanation as {text?: string}).text || '')}</p>}
-            </div>
-          ) : (
-            <EmptyState compact title="Сценариев ещё нет" text="Выполните полный NPV и примените рыночные или договорные факторы" />
-          )}
-        </Card>
-        <Card>
-          <CardHeader title="Возможности платформы" side="Честные статусы" />
-          <div>
-            {capabilities.data?.capabilities.slice(0, 5).map(item => (
-              <div key={item.code} title={item.reason} className="flex items-center justify-between gap-3 py-3 border-b border-border last:border-0 text-[12.5px]">
-                <span>{item.name}</span>
-                <StatusBadge status={item.status} />
-              </div>
-            ))}
-          </div>
         </Card>
       </div>
     </>

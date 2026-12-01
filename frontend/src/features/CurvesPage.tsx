@@ -4,6 +4,8 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { ChartSpline, Check, ChevronRight, Hash, Info, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react'
 import { api, formatDate, formatMoney, formatPercentFromDecimal } from '../lib/api'
 import { runActive, useTrackedRun, useValuations, type Run } from '../lib/calculations'
+import { formatCurveSource } from '../lib/curves'
+import { formatScenarioName } from '../lib/scenarios'
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, Input, KPI, LoadingState, PageHeader, Select, StatusBadge, Tabs } from '../components/ui'
 import { Chart } from '../components/charts/Chart'
 import { DiscountDetail, useDiscountBreakdown } from '../components/DiscountDetail'
@@ -79,7 +81,7 @@ export function CurvesPage() {
       <PageHeader
         crumb="КРИВЫЕ СТАВОК"
         title="Кривые ставок"
-        description={tab === 'scenarios' ? 'Стресс-сценарии, рассчитанные QuantumTeam для выбранного снимка' : tab === 'discount' ? 'Влияние базовой и сценарной дисконтных кривых на PV и NPV' : tab === 'history' ? 'Сравнение рыночных кривых за разные даты' : 'Базовые и сценарные процентные кривые, сравнение по срокам'}
+        description={tab === 'scenarios' ? 'Стресс-сценарии из модуля кривых для выбранного снимка' : tab === 'discount' ? 'Влияние базовой и сценарной дисконтных кривых на PV и NPV' : tab === 'history' ? 'Сравнение рыночных кривых за разные даты' : 'Базовые и сценарные процентные кривые, сравнение по срокам'}
         actions={(
           <div className="flex flex-wrap gap-2.5">
             <Button variant="secondary" disabled={refresh.isPending || pending} onClick={() => {calculate.reset(); refresh.mutate()}}>Импортировать готовый</Button>
@@ -102,12 +104,12 @@ export function CurvesPage() {
         <div className="grid gap-3 sm:grid-cols-2 mb-5 max-w-[640px]">
           <Field label="Сохранённый снимок">
             <Select aria-label="Сохранённый снимок" value={selected} onChange={event => selectCurve(event.target.value)}>
-              {snapshots.data?.map(item => <option key={item.id} value={item.id}>{item.trade_date} · {item.source} · {item.id.slice(0, 8)}</option>)}
+              {snapshots.data?.map(item => <option key={item.id} value={item.id}>{item.trade_date} · {formatCurveSource(item.source)} · {item.id.slice(0, 8)}</option>)}
             </Select>
           </Field>
           {tab === 'curves' && <Field label="Сценарий снимка">
             <Select aria-label="Сценарий снимка" value={scenario} onChange={event => selectCurve(snapshot.id, event.target.value)}>
-              {snapshot.scenarios.map(code => <option key={code} value={code}>{code === 'base' ? 'Базовая кривая' : code}</option>)}
+              {snapshot.scenarios.map(code => <option key={code} value={code}>{code === 'base' ? 'Базовая кривая' : formatScenarioName(code)}</option>)}
             </Select>
           </Field>}
         </div>
@@ -124,7 +126,7 @@ function Curves({curve}: {curve?: Curve}) {
   if (!curve) {
     return (
       <Card>
-        <EmptyState icon={ChartSpline} title="Нет сохранённых снимков кривой" text="Получите реальный снимок QuantumTeam или импортируйте проверенный набор с указанием источника" />
+        <EmptyState icon={ChartSpline} title="Нет сохранённых снимков кривой" text="Получите снимок из модуля кривых или импортируйте проверенный набор с указанием источника" />
         <div className="rounded-panel bg-card2 border border-border p-3.5 max-w-[560px] mx-auto">
           <b className="text-xs">Данные не генерируются автоматически</b>
           <p className="text-[11px] leading-relaxed text-muted mt-1 mb-0">Случайные ставки не используются как рыночные. Учебный эталон можно импортировать только с отдельной маркировкой.</p>
@@ -143,7 +145,7 @@ function Curves({curve}: {curve?: Curve}) {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex items-center gap-2.5 flex-wrap">
-        <span className="inline-flex items-center gap-2 rounded-full bg-card border border-border px-3.5 py-2 text-[11.5px] text-muted">Источник <strong className="text-foreground">{curve.source}</strong></span>
+        <span className="inline-flex items-center gap-2 rounded-full bg-card border border-border px-3.5 py-2 text-[11.5px] text-muted">Источник <strong className="text-foreground">{formatCurveSource(curve.source)}</strong></span>
         <span className="inline-flex items-center gap-2 rounded-full bg-card border border-border px-3.5 py-2 text-[11.5px] text-muted">Снимок <strong className="text-foreground">{formatDate(curve.trade_date)}</strong></span>
         <span className="inline-flex items-center gap-2 rounded-full bg-card border border-border px-3.5 py-2 text-[11.5px] text-muted">Точек <strong className="text-foreground">{curve.point_count}</strong></span>
         <StatusBadge status={curve.source === 'quantum_cached' ? 'Сохранённый снимок' : 'Доступно'} />
@@ -152,24 +154,24 @@ function Curves({curve}: {curve?: Curve}) {
         <KPI icon={TrendingUp} label="Краткая ставка" value={points[0] ? formatPercentFromDecimal(points[0].rate_decimal) : '—'} sub={points[0]?.bucket_code || 'Нет точки'} />
         <KPI icon={TrendingUp} label="Средний срок" value={middle ? formatPercentFromDecimal(middle.rate_decimal) : '—'} sub={middle?.bucket_code || 'Нет точки'} />
         <KPI icon={TrendingUp} label="Длинная ставка" value={points.at(-1) ? formatPercentFromDecimal(points.at(-1)!.rate_decimal) : '—'} sub={points.at(-1)?.bucket_code || 'Нет точки'} />
-        <KPI accent icon={Check} label="Источник" value={<span className="text-[19px]">{curve.source}</span>} sub={curve.source_sha ? `SHA ${curve.source_sha.slice(0, 8)}` : 'Версия указана в метаданных'} />
+        <KPI accent icon={Check} label="Источник" value={<span className="text-[19px]">{formatCurveSource(curve.source)}</span>} sub={curve.source_sha ? `SHA ${curve.source_sha.slice(0, 8)}` : 'Версия указана в метаданных'} />
       </div>
       <div className="grid grid-cols-1 xl:grid-cols-[1.75fr_1fr] gap-5">
         <Card>
-          <CardHeader title="Кривая по срокам" side={<span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-lime inline-block" /> {curve.scenario === 'base' ? 'Базовая' : curve.scenario}</span>} />
+          <CardHeader title="Кривая по срокам" side={<span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-lime inline-block" /> {curve.scenario === 'base' ? 'Базовая' : formatScenarioName(curve.scenario)}</span>} />
           <Chart
             height={300}
             option={{
               xAxis: {type: 'category', data: points.map(point => point.bucket_code)},
               yAxis: {type: 'value', axisLabel: {color: chartColors.axis, fontSize: 11, formatter: (value: number) => `${value}%`}, splitLine: {lineStyle: {color: chartColors.grid, type: 'dashed'}}},
               tooltip: {trigger: 'axis', valueFormatter: value => `${Number(value).toLocaleString('ru-RU', {maximumFractionDigits: 2})}%`},
-              series: [{...limeAreaSeries(curve.scenario === 'base' ? 'Базовая кривая' : curve.scenario, points.map(point => Number(point.rate_decimal) * 100)), showSymbol: true}],
+              series: [{...limeAreaSeries(curve.scenario === 'base' ? 'Базовая кривая' : formatScenarioName(curve.scenario), points.map(point => Number(point.rate_decimal) * 100)), showSymbol: true}],
             }}
           />
         </Card>
         <Card>
           <CardHeader title="Кривая как источник" />
-          {kvRow('Источник', curve.source)}
+          {kvRow('Источник', formatCurveSource(curve.source))}
           {kvRow('Дата торгов', formatDate(curve.trade_date))}
           {kvRow('Получено', new Date(curve.retrieved_at).toLocaleString('ru-RU'))}
           {kvRow('Конвенция', curve.convention)}
@@ -194,7 +196,7 @@ function Curves({curve}: {curve?: Curve}) {
                 <td className="border-b border-border px-3 py-3 text-[12.5px] font-semibold">{point.bucket_code}</td>
                 <td className="border-b border-border px-3 py-3 text-[12.5px] tnum text-muted">{point.tenor_years}</td>
                 <td className="border-b border-border px-3 py-3 text-[12.5px] tnum text-lime font-semibold">{formatPercentFromDecimal(point.rate_decimal)}</td>
-                <td className="border-b border-border px-3 py-3 text-[12px] text-muted">{curve.source}</td>
+                <td className="border-b border-border px-3 py-3 text-[12px] text-muted">{formatCurveSource(curve.source)}</td>
                 <td className="border-b border-border px-3 py-3"><StatusBadge status="Доступно" /></td>
               </tr>
             ))}
@@ -218,12 +220,12 @@ function Scenarios({snapshot}: {snapshot?: Snapshot}) {
               <span className="grid place-items-center w-9 h-9 rounded-xl bg-white/5 text-muted">
                 {code.includes('down') ? <TrendingDown size={18} /> : <TrendingUp size={18} />}
               </span>
-              <strong className="flex-1 text-[12.5px]">{code}</strong>
+              <strong className="flex-1 text-[12.5px]">{formatScenarioName(code)}</strong>
               <ChevronRight size={17} className="text-faint" />
             </Link>
           ))}
         </div>
-      ) : <EmptyState icon={ChartSpline} title="Стресс-сценариев пока нет" text="Постройте срочную кривую QuantumTeam или выберите снимок с рассчитанными сценариями" />}
+      ) : <EmptyState icon={ChartSpline} title="Стресс-сценариев пока нет" text="Постройте срочную кривую в модуле кривых или выберите снимок с рассчитанными сценариями" />}
     </Card>
   )
 }
@@ -267,12 +269,12 @@ function Discount({snapshots}: {snapshots: Snapshot[]}) {
               setPage(1)
             }}>
               <option value="" disabled>Нет кривой</option>
-              {choices.map(item => <option key={item.id} value={item.id}>{formatDate(item.trade_date)} · {item.source}</option>)}
+              {choices.map(item => <option key={item.id} value={item.id}>{formatDate(item.trade_date)} · {formatCurveSource(item.source)}</option>)}
             </Select>
           </Field>
           <Field label="Сценарий сравнения">
             <Select aria-label="Сценарий сравнения" value={scenario} onChange={event => {setScenarioCode(event.target.value); setPage(1)}}>
-              {(selected?.scenarios || ['base']).map(code => <option key={code} value={code}>{code === 'base' ? 'Базовая кривая' : code}</option>)}
+              {(selected?.scenarios || ['base']).map(code => <option key={code} value={code}>{code === 'base' ? 'Базовая кривая' : formatScenarioName(code)}</option>)}
             </Select>
           </Field>
         </div>

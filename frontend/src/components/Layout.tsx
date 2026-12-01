@@ -12,9 +12,6 @@ export function Layout() {
         <main className="flex-1 min-w-0 px-7 py-7 max-md:px-4 max-w-[1600px] w-full mx-auto">
           <Outlet />
         </main>
-        <footer className="px-7 pb-4 text-[9px] font-bold tracking-[0.12em] text-faint/60 uppercase max-md:px-4">
-          NPV Analytics · Спринт 03 · Результаты только из backend; учебные источники маркируются
-        </footer>
       </div>
       <Toaster
         position="top-right"
