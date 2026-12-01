@@ -42,6 +42,9 @@ cfgen run --deals deals.csv --rates key_rate.csv \
   `POST /api/curves/refresh`;
 - расчёт портфеля: `POST /api/portfolios/{id}/calculate`;
 - рыночный сценарий: `POST /api/analysis/market-scenario`;
+- договорный многофакторный сценарий: `POST /api/analysis/scenario`;
+- новая историческая версия портфеля: `POST /api/portfolios/{id}/versions/import`;
+- исторический мост: `POST /api/analysis/historical`;
 - состояние фоновой операции: `GET /api/runs/{id}`.
 
 Формулы дисконтирования и правила сценариев описаны в

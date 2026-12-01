@@ -120,14 +120,21 @@ function Sources() {
   const [kind, setKind] = useState('portfolio')
   const [source, setSource] = useState('')
   const [valuationDate, setValuationDate] = useState('')
+  const [targetPortfolio, setTargetPortfolio] = useState('')
   const upload = useMutation({
     mutationFn: async () => {
       if (!file) throw new Error('Выберите CSV-файл')
       const body = new FormData()
       body.append('file', file)
-      if (source.trim() && kind !== 'portfolio') body.append('source', source.trim())
+      if (source.trim() && kind !== 'portfolio' && kind !== 'portfolio-version') body.append('source', source.trim())
       if (kind === 'forecast') body.append('valuation_date', valuationDate)
-      const path = kind === 'forecast' ? '/data/key-rate-forecasts' : kind === 'key-rates' ? '/data/key-rates/import' : '/portfolios/import'
+      const path = kind === 'forecast'
+        ? '/data/key-rate-forecasts'
+        : kind === 'key-rates'
+          ? '/data/key-rates/import'
+          : kind === 'portfolio-version'
+            ? `/portfolios/${targetPortfolio}/versions/import`
+            : '/portfolios/import'
       return api<Record<string, unknown>>(path, {method: 'POST', body})
     },
     onSuccess: () => {
@@ -162,11 +169,18 @@ function Sources() {
             <div className="w-[220px]">
               <select aria-label="Тип набора данных" value={kind} onChange={event => setKind(event.target.value)} className="w-full h-9 rounded-xl bg-field border border-border px-3 text-xs text-foreground outline-none focus:border-lime cursor-pointer [&>option]:bg-card2">
                 <option value="portfolio">Сделки</option>
+                <option value="portfolio-version">Новая версия портфеля</option>
                 <option value="key-rates">История CBKEY1M</option>
                 <option value="forecast">Прогноз CBKEY1M</option>
               </select>
             </div>
-            {kind !== 'portfolio' && <Field label="Источник ставок">
+            {kind === 'portfolio-version' && <Field label="Портфель для новой даты">
+              <select aria-label="Портфель для новой версии" value={targetPortfolio} onChange={event => setTargetPortfolio(event.target.value)} className="w-[260px] h-9 rounded-xl bg-field border border-border px-3 text-xs text-foreground outline-none focus:border-lime cursor-pointer [&>option]:bg-card2">
+                <option value="">Выберите портфель</option>
+                {portfolios.data?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </Field>}
+            {kind !== 'portfolio' && kind !== 'portfolio-version' && <Field label="Источник ставок">
               <Input aria-label="Источник ставок" value={source} onChange={event => setSource(event.target.value)} maxLength={200} />
             </Field>}
             {kind === 'forecast' && <Field label="Дата оценки прогноза">
@@ -177,7 +191,7 @@ function Sources() {
                 Выбрать файл
                 <input type="file" aria-label="Выбрать CSV" accept=".csv,text/csv" hidden onChange={event => {upload.reset(); setFile(event.target.files?.[0])}} />
               </label>
-              <Button variant="primary" disabled={!file || upload.isPending || (kind === 'forecast' && (!source.trim() || !valuationDate))} onClick={() => upload.mutate()}>{upload.isPending ? 'Проверка…' : 'Проверить и импортировать'}</Button>
+              <Button variant="primary" disabled={!file || upload.isPending || (kind === 'forecast' && (!source.trim() || !valuationDate)) || (kind === 'portfolio-version' && !targetPortfolio)} onClick={() => upload.mutate()}>{upload.isPending ? 'Проверка…' : 'Проверить и импортировать'}</Button>
             </div>
           </div>
           {upload.error && <p className="text-[11px] text-red mt-3 mb-0">{(upload.error as Error).message}</p>}

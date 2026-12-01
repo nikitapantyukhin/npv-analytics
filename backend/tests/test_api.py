@@ -32,6 +32,26 @@ def test_generate_registry_and_deal_detail(client):
     assert detail.json()["portfolio_id"] == portfolio_id
 
 
+def test_import_can_append_a_later_version_to_same_portfolio(client):
+    generated = client.post("/api/portfolios/generate", json=payload(count=3)).json()
+    portfolio_id = generated["result"]["portfolio_id"]
+    exported = client.get(f"/api/portfolios/{portfolio_id}/export").text
+    next_date = exported.replace("2026-11-21", "2026-11-22")
+
+    imported = client.post(
+        f"/api/portfolios/{portfolio_id}/versions/import",
+        files={"file": ("next-date.csv", next_date.encode("utf-8"), "text/csv")},
+    )
+
+    assert imported.status_code == 201, imported.json()
+    assert imported.json()["version_no"] == 2
+    assert imported.json()["portfolio_id"] == portfolio_id
+    portfolios = client.get("/api/portfolios").json()
+    assert len(portfolios) == 1
+    assert portfolios[0]["version"]["version_no"] == 2
+    assert portfolios[0]["version"]["valuation_date"] == "2026-11-22"
+
+
 def test_delete_portfolio_removes_dependent_data_and_artifacts(client):
     generated = client.post("/api/portfolios/generate", json=payload(count=2)).json()
     portfolio_id = generated["result"]["portfolio_id"]

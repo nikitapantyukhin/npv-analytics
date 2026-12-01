@@ -126,8 +126,25 @@ class CurveImportRequest(BaseModel):
 
 
 class ScenarioFactor(BaseModel):
-    kind: Literal["discount_shift_bp", "contract_rate_pp"]
+    kind: Literal["discount_shift_bp", "contract_rate_pp", "balance_percent", "term_months"]
     value: Decimal
+
+    @model_validator(mode="after")
+    def supported_range(self):
+        limits = {
+            "discount_shift_bp": (Decimal("-5000"), Decimal("5000")),
+            "contract_rate_pp": (Decimal("-20"), Decimal("20")),
+            "balance_percent": (Decimal("-90"), Decimal("500")),
+            "term_months": (Decimal("-120"), Decimal("120")),
+        }
+        low, high = limits[self.kind]
+        if self.value == 0:
+            raise ValueError("Нулевой фактор не изменяет сценарий")
+        if not low <= self.value <= high:
+            raise ValueError(f"Значение фактора {self.kind} должно быть от {low} до {high}")
+        if self.kind == "term_months" and self.value != self.value.to_integral_value():
+            raise ValueError("Изменение срока задаётся целым числом месяцев")
+        return self
 
 
 class ScenarioRequest(BaseModel):

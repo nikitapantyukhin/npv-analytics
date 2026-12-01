@@ -122,22 +122,25 @@ export function OverviewPage() {
         <Card>
           <CardHeader title="Последний факторный анализ" side={<Badge tone="outline">Только сохранённый результат</Badge>} />
           {hasScenario ? (
-            <div className="flex items-center justify-between gap-4 flex-wrap py-3">
-              <div>
-                <span className="block text-[11px] text-faint mb-1.5">NPV до</span>
-                <strong className="text-[22px] tnum">{formatMoney(String(result.base_npv))}</strong>
+            <div className="py-3">
+              <div className="flex items-center justify-between gap-4 flex-wrap">
+                <div>
+                  <span className="block text-[11px] text-faint mb-1.5">NPV до</span>
+                  <strong className="text-[22px] tnum">{formatMoney(String(result.base_npv))}</strong>
+                </div>
+                <ArrowRight size={26} className="text-faint shrink-0" />
+                <div>
+                  <span className="block text-[11px] text-faint mb-1.5">NPV после</span>
+                  <strong className="text-[22px] tnum">{formatMoney(String(result.scenario_npv))}</strong>
+                </div>
+                <span className={cn('text-[19px] font-bold tnum', Number(result.delta_npv) < 0 ? 'text-red' : 'text-lime')}>
+                  {formatMoney(String(result.delta_npv))}
+                </span>
               </div>
-              <ArrowRight size={26} className="text-faint shrink-0" />
-              <div>
-                <span className="block text-[11px] text-faint mb-1.5">NPV после</span>
-                <strong className="text-[22px] tnum">{formatMoney(String(result.scenario_npv))}</strong>
-              </div>
-              <span className={cn('text-[19px] font-bold tnum', Number(result.delta_npv) < 0 ? 'text-red' : 'text-lime')}>
-                {formatMoney(String(result.delta_npv))}
-              </span>
+              {typeof (result.explanation as {headline?: unknown} | undefined)?.headline === 'string' && <p className="text-[12px] text-muted leading-relaxed mt-4 mb-0">{String((result.explanation as {headline: string}).headline)}. {String((result.explanation as {text?: string}).text || '')}</p>}
             </div>
           ) : (
-            <EmptyState compact title="Сценариев ещё нет" text="Выполните полный NPV и примените сдвиг дисконтной кривой" />
+            <EmptyState compact title="Сценариев ещё нет" text="Выполните полный NPV и примените рыночные или договорные факторы" />
           )}
         </Card>
         <Card>

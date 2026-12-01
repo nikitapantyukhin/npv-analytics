@@ -41,3 +41,13 @@ test('generator modes keep entered values', async ({page}) => {
   await page.getByRole('link', {name: 'Простой'}).click()
   await expect(page.getByLabel('Название портфеля')).toHaveValue('Сохраняемое состояние')
 })
+
+test('manual factor analysis exposes every sprint-three factor', async ({page}) => {
+  await page.goto('/analysis')
+  await page.getByLabel('Режим сценария').selectOption('manual')
+  await expect(page.getByLabel('Сдвиг дисконтной кривой')).toBeVisible()
+  await expect(page.getByLabel('Изменение договорной ставки')).toBeVisible()
+  await expect(page.getByLabel('Изменение остатков и объёма')).toBeVisible()
+  await expect(page.getByLabel('Изменение остаточного срока')).toBeVisible()
+  await expect(page.getByText('пересчитывают денежные потоки через cfgen')).toBeVisible()
+})

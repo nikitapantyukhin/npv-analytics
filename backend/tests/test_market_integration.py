@@ -55,9 +55,9 @@ def cashflow_cli(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
         forecast = Path(arguments["--curves"]).read_bytes() if "--curves" in arguments else None
         history = Path(arguments["--rates"]).read_bytes()
         scenario = arguments.get("--scenario", "base")
-        calls.append({"arguments": arguments, "history": history, "forecast": forecast})
         with Path(arguments["--deals"]).open(encoding="utf-8") as source:
             deals = list(csv.DictReader(source))
+        calls.append({"arguments": arguments, "history": history, "forecast": forecast, "deals": deals})
         output = Path(arguments["--out-dir"])
         output.mkdir()
         base_rate = "0.12" if scenario == "stress" else "0.10"
@@ -183,6 +183,39 @@ def test_market_scenario_reuses_or_rebuilds_cashflows(
     })
     assert missing.status_code == 409
     assert missing.json()["code"] == "FORECAST_SCENARIO_MISSING"
+
+
+def test_manual_multifactor_scenario_rebuilds_contract_cashflows(
+    client: TestClient, quantum: list[httpx.Request], cashflow_cli: list[dict],
+) -> None:
+    portfolio_id = _portfolio(client, fixed_share=100)
+    curve = client.post("/api/curves/refresh").raise_for_status().json()
+    base = client.post(f"/api/portfolios/{portfolio_id}/calculate", json={"snapshot_id": curve["id"]}).json()
+    assert base["status"] == "succeeded", base
+
+    scenario = client.post("/api/analysis/scenario", json={
+        "portfolio_id": portfolio_id,
+        "base_run_id": base["run_id"],
+        "name": "Все факторы",
+        "factors": [
+            {"kind": "discount_shift_bp", "value": "100"},
+            {"kind": "contract_rate_pp", "value": "1"},
+            {"kind": "balance_percent", "value": "5"},
+            {"kind": "term_months", "value": "3"},
+        ],
+    }).json()
+
+    assert scenario["status"] == "succeeded", scenario
+    result = scenario["result"]
+    assert result["cashflows_reused"] is False
+    assert result["cfgen_invoked"] is True
+    assert len(result["waterfall"]) == 4
+    assert sum(Decimal(row["contribution"]) for row in result["waterfall"]) == Decimal(result["delta_npv"])
+    assert result["explanation"]["primary_factor"]
+    assert len(cashflow_cli) == 4  # база и три договорных шага; сдвиг кривой не вызывает cfgen
+    assert all(Decimal(row["current_principal_amt"]) != 0 for row in cashflow_cli[-1]["deals"])
+    assert all(row["principal_payment"] for row in cashflow_cli[-1]["deals"] if row["discriminator"] == "SIMPLE")
+    assert client.get(f"/api/runs/{scenario['run_id']}").json()["status"] == "succeeded"
 
 
 def test_queued_run_pins_history_and_supports_forecast_without_scenario(
@@ -311,6 +344,9 @@ def test_discount_and_historical_readouts_use_saved_results(
     assert comparison["first"]["date"] == "2026-11-21"
     assert comparison["last"]["date"] == "2026-11-22"
     assert Decimal(comparison["delta"]["npv"]) == Decimal(comparison["delta"]["pv"]) - Decimal(comparison["delta"]["balance"])
+    assert sum(Decimal(row["contribution"]) for row in comparison["waterfall"]) == Decimal(comparison["delta"]["npv"])
+    assert comparison["explanation"]["headline"].startswith("NPV")
+    assert comparison["same_portfolio"] is False
     assert client.post("/api/analysis/historical", json={
         "first_run_id": last["run_id"], "last_run_id": first["run_id"],
     }).json()["code"] == "HISTORICAL_DATE_ORDER"

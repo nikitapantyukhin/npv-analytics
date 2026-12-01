@@ -90,6 +90,7 @@ def capabilities(db: Session = Depends(get_db)) -> dict:
             {"code": "curves", "name": "Кривые QuantumTeam", "status": "Работает" if quantum.ok else "Ожидает интеграции", "reason": None if quantum.ok else f"HTTP API {settings.quantum_base_url} недоступен: {quantum.error}"},
             {"code": "valuation", "name": "PV / NPV", "status": "Работает", "reason": "Годовое эффективное дисконтирование ACT/365 для срочных кривых Quantum, требуется полное покрытие потоков"},
             {"code": "scenario_discount", "name": "Сценарный сдвиг дисконтной кривой", "status": "Работает", "reason": "CF переиспользуются, DF и PV пересчитываются"},
+            {"code": "scenario_multifactor", "name": "Многофакторный анализ", "status": "Работает", "reason": "Ставка, объём и срок пересчитываются через cfgen; waterfall телескопируется"},
             {"code": "historical", "name": "Сравнение NPV на две даты", "status": "Работает" if valuation_dates >= 2 else "Ожидает данных", "reason": "Сравнивает сохранённые NPV, PV и остатки портфелей"},
             {"code": "llm_chat", "name": "LLM-чат", "status": "Запланировано", "reason": "Не входит в третий спринт"},
         ],
@@ -102,13 +103,7 @@ def generate_portfolio(payload: GeneratorRequest, db: Session = Depends(get_db))
     return run_payload(create_generation_run(db, payload))
 
 
-@router.post("/portfolios/import", status_code=status.HTTP_201_CREATED)
-async def import_portfolio(
-    file: UploadFile = File(...),
-    name: str = Query(default="Импортированный портфель", min_length=1, max_length=200),
-    db: Session = Depends(get_db),
-) -> dict:
-    content = await file.read(20 * 1024 * 1024 + 1)
+def _validate_portfolio_csv(content: bytes) -> tuple[list[dict], date, str, list[dict]]:
     if len(content) > 20 * 1024 * 1024:
         raise DomainError("FILE_TOO_LARGE", "Максимальный размер CSV — 20 МБ", status_code=413)
     try:
@@ -129,20 +124,78 @@ async def import_portfolio(
                 raise ValueError(f"Строка {number}: report_dttm должен совпадать с общей датой оценки {report_date}")
     except (TypeError, ValueError) as exc:
         raise DomainError("INVALID_REPORT_DATE", f"Проверьте колонку report_dttm: {exc}") from exc
-    kinds = {"credit" if Decimal(row["current_principal_amt"]) > 0 else "deposit" for row in rows}
-    portfolio_type = next(iter(kinds)) if len(kinds) == 1 else "mixed"
-    portfolio = Portfolio(name=name, portfolio_type=portfolio_type)
-    db.add(portfolio)
-    db.flush()
     digest = hashlib.sha256(content).hexdigest()
-    version = PortfolioVersion(portfolio_id=portfolio.id, version_no=1, valuation_date=report_date, config_hash=digest, seed=0, generator_version="csv-import/1.0", config={"source_filename": file.filename, "sha256": digest})
+    return rows, report_date, digest, issues
+
+
+def _store_imported_version(
+    db: Session,
+    rows: list[dict],
+    report_date: date,
+    digest: str,
+    filename: str | None,
+    *,
+    name: str | None = None,
+    portfolio_id: str | None = None,
+) -> tuple[Portfolio, PortfolioVersion]:
+    if portfolio_id:
+        portfolio = db.get(Portfolio, portfolio_id)
+        if portfolio is None:
+            raise DomainError("PORTFOLIO_NOT_FOUND", "Портфель не найден", status_code=404)
+        latest = latest_version(db, portfolio_id)
+        if report_date <= latest.valuation_date:
+            raise DomainError("VERSION_DATE_ORDER", "Дата новой версии должна быть позже текущей даты портфеля", status_code=409)
+        version_no = latest.version_no + 1
+    else:
+        kinds = {"credit" if Decimal(row["current_principal_amt"]) > 0 else "deposit" for row in rows}
+        portfolio_type = next(iter(kinds)) if len(kinds) == 1 else "mixed"
+        portfolio = Portfolio(name=name or "Импортированный портфель", portfolio_type=portfolio_type)
+        db.add(portfolio)
+        db.flush()
+        version_no = 1
+    version = PortfolioVersion(
+        portfolio_id=portfolio.id, version_no=version_no, valuation_date=report_date,
+        config_hash=digest, seed=0, generator_version="csv-import/1.0",
+        config={"source_filename": filename, "sha256": digest},
+    )
     db.add(version)
     db.flush()
     for row in rows:
         principal = Decimal(row["current_principal_amt"])
         db.add(Deal(portfolio_version_id=version.id, business_deal_id=row["deal_id"], kind="credit" if principal > 0 else "deposit", discriminator=row["discriminator"], rate_type=row["rate_type_cd"], principal=principal, interest_rate=Decimal(row["interest_rate"]), deal_date=date.fromisoformat(row["deal_dttm"]), maturity_date=date.fromisoformat(row["maturity_dttm"]), raw_fields=row))
     db.commit()
+    return portfolio, version
+
+
+@router.post("/portfolios/import", status_code=status.HTTP_201_CREATED)
+async def import_portfolio(
+    file: UploadFile = File(...),
+    name: str = Query(default="Импортированный портфель", min_length=1, max_length=200),
+    db: Session = Depends(get_db),
+) -> dict:
+    content = await file.read(20 * 1024 * 1024 + 1)
+    rows, report_date, digest, issues = _validate_portfolio_csv(content)
+    portfolio, version = _store_imported_version(
+        db, rows, report_date, digest, file.filename, name=name,
+    )
     return {"portfolio_id": portfolio.id, "version_id": version.id, "rows": len(rows), "sha256": digest, "issues": issues}
+
+
+@router.post("/portfolios/{portfolio_id}/versions/import", status_code=status.HTTP_201_CREATED)
+async def import_portfolio_version(
+    portfolio_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> dict:
+    content = await file.read(20 * 1024 * 1024 + 1)
+    rows, report_date, digest, issues = _validate_portfolio_csv(content)
+    portfolio, version = _store_imported_version(
+        db, rows, report_date, digest, file.filename, portfolio_id=portfolio_id,
+    )
+    return {
+        "portfolio_id": portfolio.id, "version_id": version.id, "version_no": version.version_no,
+        "rows": len(rows), "sha256": digest, "issues": issues,
+    }
 
 
 @router.get("/portfolios")
@@ -345,7 +398,7 @@ def curve_scenarios() -> dict:
     return {"status": "available" if result.ok else "unavailable", "items": result.data if result.ok else [], "reason": result.error}
 
 
-@router.post("/analysis/scenario", status_code=status.HTTP_201_CREATED)
+@router.post("/analysis/scenario", status_code=status.HTTP_202_ACCEPTED)
 def scenario_analysis(payload: ScenarioRequest, db: Session = Depends(get_db)) -> dict:
     return run_payload(run_discount_scenario(db, payload))
 

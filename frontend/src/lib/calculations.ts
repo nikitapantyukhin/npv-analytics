@@ -24,6 +24,7 @@ export type SavedValuation = {
   valuation_date: string
   snapshot_id: string
   method_version: string
+  inputs?: Record<string, string | null>
   pv: string
   balance: string
   npv: string

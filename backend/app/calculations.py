@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import shutil
+from copy import deepcopy
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
@@ -16,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.errors import DomainError
 from app.db import SessionLocal
+from app.domain.generator import add_months
 from app.domain.valuation import DiscountPoint, calculate_npv, sequential_waterfall, shifted_points
 from app.integrations.cashflow import CashflowEngineAdapter, CashflowResult
 from app.integrations.curves import QuantumCurvesAdapter
@@ -262,6 +265,26 @@ def _run_cashflows(db: Session, run: CalculationRun, version: PortfolioVersion) 
     )
 
 
+def _run_scenario_cashflows(
+    db: Session,
+    run: CalculationRun,
+    version: PortfolioVersion,
+    rows: list[dict],
+) -> CashflowResult:
+    inputs = run.inputs or {}
+    history_id, forecast_id = inputs.get("history_id"), inputs.get("forecast_id")
+    history = _dataset(db, history_id, "history") if history_id else _history(db, version, None)
+    forecast = _dataset(db, forecast_id, "forecast") if forecast_id else None
+    return CashflowEngineAdapter().calculate(
+        rows,
+        history.content if history else EMPTY_HISTORY,
+        run.id,
+        report_date=version.valuation_date,
+        forecast=forecast.content if forecast else None,
+        scenario=inputs.get("indicator_scenario") or "base",
+    )
+
+
 def _event_data(rows: Sequence[Mapping[str, str]]) -> list[dict]:
     return [
         {"deal_id": row["deal_id"], "payment_date": row["payment_dttm"], "amount": row["amount"]}
@@ -282,6 +305,108 @@ def _price(
         return calculate_npv(events, balances, version.valuation_date, points, method=method)
     except ValueError as exc:
         raise DomainError("VALUATION_COVERAGE", str(exc), status_code=409) from exc
+
+
+def _price_rows(
+    version: PortfolioVersion,
+    rows: list[dict],
+    events: list[dict],
+    points: list[DiscountPoint],
+    method: str | None,
+) -> dict:
+    balances = {row["deal_id"]: Decimal(str(row["current_principal_amt"])) for row in rows}
+    try:
+        return calculate_npv(events, balances, version.valuation_date, points, method=method)
+    except ValueError as exc:
+        raise DomainError("VALUATION_COVERAGE", str(exc), status_code=409) from exc
+
+
+def _scale_schedule(value: str, multiplier: Decimal) -> str:
+    if not value:
+        return value
+    scaled: list[str] = []
+    for event in value.split():
+        parts = event.split(",")
+        if len(parts) != 2:
+            return value
+        scaled.append(f"{parts[0]},{Decimal(parts[1]) * multiplier}")
+    return " ".join(scaled)
+
+
+def _shift_schedule_dates(
+    value: str, old_maturity: date, new_maturity: date, *, include_maturity: bool = False,
+) -> str:
+    if not value:
+        return value
+    shifted: list[str] = []
+    for event in value.split():
+        parts = event.split(",")
+        if len(parts) != 2:
+            return value
+        event_date = date.fromisoformat(parts[0])
+        if event_date == old_maturity:
+            event_date = new_maturity
+        if event_date < new_maturity or include_maturity and event_date == new_maturity:
+            shifted.append(f"{event_date.isoformat()},{parts[1]}")
+    return " ".join(shifted)
+
+
+def _apply_contract_factor(rows: list[dict], kind: str, value: Decimal, valuation_date: date) -> str:
+    if kind == "contract_rate_pp":
+        delta = value / Decimal(100)
+        for row in rows:
+            rate = Decimal(str(row["interest_rate"])) + delta
+            if rate <= Decimal("-1"):
+                raise DomainError("INVALID_SCENARIO_RATE", "Сценарная договорная ставка должна быть выше −100%")
+            row["interest_rate"] = str(rate)
+        return f"Договорная ставка {value:+} п.п."
+    if kind == "balance_percent":
+        multiplier = Decimal(1) + value / Decimal(100)
+        for row in rows:
+            for field in ("start_principal_amt", "current_principal_amt"):
+                row[field] = str(Decimal(str(row[field])) * multiplier)
+            for field in ("principal_payment", "prepayment_schedule", "interest_payment"):
+                row[field] = _scale_schedule(str(row.get(field, "")), multiplier)
+        return f"Остатки и объём {value:+}%"
+    if kind == "term_months":
+        months = int(value)
+        for row in rows:
+            old_maturity = date.fromisoformat(row["maturity_dttm"])
+            new_maturity = add_months(old_maturity, months)
+            if new_maturity <= valuation_date:
+                raise DomainError("INVALID_SCENARIO_TERM", "После изменения срока погашение должно быть позже даты оценки")
+            row["maturity_dttm"] = new_maturity.isoformat()
+            for field in ("interest_payment_rule_start_dttm", "regular_payment_rule_start_dttm"):
+                if row.get(field) == old_maturity.isoformat():
+                    row[field] = new_maturity.isoformat()
+            row["principal_payment"] = _shift_schedule_dates(
+                str(row.get("principal_payment", "")), old_maturity, new_maturity, include_maturity=True,
+            )
+            row["prepayment_schedule"] = _shift_schedule_dates(
+                str(row.get("prepayment_schedule", "")), old_maturity, new_maturity,
+            )
+        return f"Остаточный срок {value:+} мес."
+    raise DomainError("UNKNOWN_SCENARIO_FACTOR", f"Неизвестный фактор {kind}")
+
+
+def explain_waterfall(base_npv: Decimal, scenario_npv: Decimal, waterfall: list[dict]) -> dict:
+    delta = scenario_npv - base_npv
+    if not waterfall:
+        return {"headline": "Факторы не изменили NPV", "text": "Рассчитанное изменение равно нулю.", "primary_factor": None}
+    primary = max(waterfall, key=lambda row: abs(Decimal(row["contribution"])))
+    primary_value = Decimal(primary["contribution"])
+    direction = "вырос" if delta > 0 else "снизился" if delta < 0 else "не изменился"
+    influence = "увеличил" if primary_value > 0 else "уменьшил" if primary_value < 0 else "не изменил"
+
+    def money(value: Decimal) -> str:
+        return f"{abs(value):,.2f}".replace(",", " ").replace(".", ",") + " ₽"
+
+    headline = f"NPV {direction} на {money(delta)}"
+    text = (
+        f"Главный фактор — «{primary['factor']}»: он {influence} NPV на {money(primary_value)}. "
+        f"Разложение выполнено последовательной подстановкой; сумма вкладов равна общей ΔNPV."
+    )
+    return {"headline": headline, "text": text, "primary_factor": primary["factor"], "delta_npv": str(delta)}
 
 
 def _block_valuation(db: Session, run: CalculationRun, reason: str, code: str | None = None) -> None:
@@ -408,9 +533,11 @@ def create_market_scenario(db: Session, payload: MarketScenarioRequest) -> Calcu
 def _scenario_result(base: CalculationRun, steps: list[tuple[str, Decimal]], reused: bool) -> dict:
     base_npv = Decimal(base.result["npv"])
     scenario_npv = steps[-1][1]
+    waterfall = sequential_waterfall(base_npv, steps)
     return {
         "base_run_id": base.id, "base_npv": str(base_npv), "scenario_npv": str(scenario_npv),
-        "delta_npv": str(scenario_npv - base_npv), "waterfall": sequential_waterfall(base_npv, steps),
+        "delta_npv": str(scenario_npv - base_npv), "waterfall": waterfall,
+        "explanation": explain_waterfall(base_npv, scenario_npv, waterfall),
         "cashflows_reused": reused, "cfgen_invoked": not reused, "valuation_status": "succeeded",
         **({"cashflow_run_id": base.id, "artifacts": base.result.get("artifacts", [])} if reused else {}),
     }
@@ -456,28 +583,73 @@ def execute_market_scenario_job(run_id: str) -> None:
             _fail_run(db, run_id, DomainError("SCENARIO_FAILED", "Не удалось выполнить сценарный расчёт"))
 
 
-def run_discount_scenario(db: Session, payload: ScenarioRequest) -> CalculationRun:
+def create_factor_scenario(db: Session, payload: ScenarioRequest) -> CalculationRun:
     base = completed_valuation(db, payload.base_run_id)
-    if any(factor.kind != "discount_shift_bp" for factor in payload.factors):
-        raise DomainError("FACTOR_REQUIRES_CFGEN", "Изменение договорной ставки требует отдельного пересчёта cfgen", status_code=409)
     version = db.get(PortfolioVersion, base.portfolio_version_id)
     if version.portfolio_id != payload.portfolio_id:
         raise DomainError("BASE_RUN_PORTFOLIO_MISMATCH", "Базовый запуск относится к другому портфелю", status_code=409)
-    snapshot = _snapshot(db, base.market_snapshot_id, version.valuation_date)
-    events = _stored_events(db, base.id)
-    points = discount_points(snapshot)
-    steps: list[tuple[str, Decimal]] = []
-    for index, factor in enumerate(payload.factors, start=1):
-        points = shifted_points(points, factor.value)
-        priced = _price(version, events, points, base.method_version)
-        steps.append((f"Сдвиг кривой {factor.value} б.п. (шаг {index})", Decimal(priced["npv"])))
     run = CalculationRun(
         run_type="scenario", portfolio_version_id=version.id, valuation_date=version.valuation_date,
-        started_at=utcnow(), market_snapshot_id=snapshot.id, method_version=base.method_version,
-        inputs={**(base.inputs or {}), "base_run_id": base.id}, args_hash=stable_hash(payload.model_dump(mode="json")),
-        result={"name": payload.name, **_scenario_result(base, steps, True)},
+        market_snapshot_id=base.market_snapshot_id, method_version=base.method_version,
+        engine_sha=get_settings().nosnitches_sha,
+        inputs={
+            **(base.inputs or {}), "base_run_id": base.id, "scenario_name": payload.name,
+            "factors": [factor.model_dump(mode="json") for factor in payload.factors],
+        },
+        args_hash=stable_hash(payload.model_dump(mode="json")),
     )
-    db.add(run)
-    db.flush()
-    _finish(db, run, "succeeded")
-    return run
+    return _submit(db, run, execute_factor_scenario_job)
+
+
+def execute_factor_scenario_job(run_id: str) -> None:
+    with SessionLocal() as db:
+        run = _claim(db, run_id, "scenario")
+        if run is None:
+            return
+        try:
+            inputs = run.inputs or {}
+            base = completed_valuation(db, inputs["base_run_id"])
+            version = db.get(PortfolioVersion, base.portfolio_version_id)
+            snapshot = _snapshot(db, base.market_snapshot_id, version.valuation_date)
+            rows = [deepcopy(deal.raw_fields) for deal in version.deals]
+            events = _stored_events(db, base.id)
+            points = discount_points(snapshot)
+            steps: list[tuple[str, Decimal]] = []
+            final_cashflows: CashflowResult | None = None
+            contract_changed = False
+            for factor in inputs["factors"]:
+                kind, value = factor["kind"], Decimal(str(factor["value"]))
+                if kind == "discount_shift_bp":
+                    points = shifted_points(points, value)
+                    label = f"Дисконтная кривая {value:+} б.п."
+                else:
+                    label = _apply_contract_factor(rows, kind, value, version.valuation_date)
+                    if final_cashflows and final_cashflows.artifact_dir:
+                        shutil.rmtree(final_cashflows.artifact_dir, ignore_errors=True)
+                    next_cashflows = _run_scenario_cashflows(db, run, version, rows)
+                    final_cashflows = next_cashflows
+                    if final_cashflows.status != "succeeded":
+                        run.result = _save_cashflows(db, run, version, final_cashflows)
+                        _block_valuation(db, run, f"Фактор «{label}» не удалось рассчитать через cfgen")
+                        _finish(db, run, final_cashflows.status)
+                        return
+                    events = _event_data(final_cashflows.events)
+                    contract_changed = True
+                priced = _price_rows(version, rows, events, points, base.method_version)
+                steps.append((label, Decimal(priced["npv"])))
+            if final_cashflows is not None:
+                run.result = _save_cashflows(db, run, version, final_cashflows)
+            run.result = {
+                **(run.result or {}), "name": inputs.get("scenario_name"),
+                **_scenario_result(base, steps, not contract_changed),
+            }
+            _finish(db, run, "succeeded")
+        except DomainError as exc:
+            _fail_run(db, run_id, exc)
+        except Exception:
+            logger.exception("Ошибка многофакторного расчёта %s", run_id)
+            _fail_run(db, run_id, DomainError("SCENARIO_FAILED", "Не удалось выполнить многофакторный расчёт"))
+
+
+# Совместимое имя для внутренних импортов предыдущей версии.
+run_discount_scenario = create_factor_scenario

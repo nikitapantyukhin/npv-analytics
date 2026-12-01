@@ -4,9 +4,9 @@ from decimal import Decimal, localcontext
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.calculations import completed_valuation
+from app.calculations import completed_valuation, explain_waterfall
 from app.core.errors import DomainError
-from app.domain.valuation import EFFECTIVE_ACT365, ValuedEvent, value_events
+from app.domain.valuation import EFFECTIVE_ACT365, ValuedEvent, calculate_npv, sequential_waterfall, value_events
 from app.market_data import QUANTUM_TERM_CURVE, discount_points
 from app.models import CalculationRun, CashflowEvent, Deal, MarketDataSnapshot, Portfolio, PortfolioVersion
 
@@ -26,7 +26,7 @@ def list_valuations(db: Session, portfolio_id: str | None = None) -> list[dict]:
         {
             "run_id": run.id, "portfolio_id": portfolio.id, "portfolio_name": portfolio.name,
             "valuation_date": run.valuation_date, "snapshot_id": run.market_snapshot_id,
-            "method_version": run.method_version, **_summary(run),
+            "method_version": run.method_version, "inputs": run.inputs or {}, **_summary(run),
         }
         for run, portfolio in db.execute(statement)
         if run.market_snapshot_id and run.valuation_date and {"pv", "npv", "balance"} <= (run.result or {}).keys()
@@ -46,10 +46,53 @@ def historical_comparison(db: Session, first_run_id: str, last_run_id: str) -> d
     with localcontext() as context:
         context.prec = 34
         changes = {key: Decimal(after[key]) - Decimal(before[key]) for key in before}
+    first_version = db.get(PortfolioVersion, first.portfolio_version_id)
+    last_version = db.get(PortfolioVersion, last.portfolio_version_id)
+    first_snapshot = db.get(MarketDataSnapshot, first.market_snapshot_id)
+    last_snapshot = db.get(MarketDataSnapshot, last.market_snapshot_id)
+    if not first_version or not last_version or not first_snapshot or not last_snapshot:
+        raise DomainError("HISTORICAL_INPUTS_MISSING", "Для разложения не хватает сохранённых версий портфеля или кривой", status_code=409)
+    last_rows = db.scalars(
+        select(CashflowEvent).where(CashflowEvent.run_id == last.id).order_by(CashflowEvent.id)
+    ).all()
+    events = [
+        {"deal_id": row.business_deal_id, "payment_date": row.payment_date, "amount": row.amount}
+        for row in last_rows
+    ]
+    balances = {deal.business_deal_id: deal.principal for deal in last_version.deals}
+    try:
+        contract_step = calculate_npv(
+            events, balances, first.valuation_date, discount_points(first_snapshot), method=first.method_version,
+        )
+        market_step = calculate_npv(
+            events, balances, first.valuation_date, discount_points(last_snapshot), method=last.method_version,
+        )
+        steps = [
+            ("Состав, остатки и ставки сделок", Decimal(contract_step["npv"])),
+            ("Дисконтная кривая", Decimal(market_step["npv"])),
+            ("Переход даты оценки", Decimal(after["npv"])),
+        ]
+    except ValueError:
+        # Даже при несовместимом покрытии кривых сохраняем точное бухгалтерское разложение.
+        balance_step = Decimal(before["npv"]) - changes["balance"]
+        steps = [
+            ("Изменение баланса портфеля", balance_step),
+            ("Денежные потоки, ставки и время", Decimal(after["npv"])),
+        ]
+    waterfall = sequential_waterfall(Decimal(before["npv"]), steps)
+    same_portfolio = first_version.portfolio_id == last_version.portfolio_id
     return {
         "first": {"run_id": first.id, "date": first.valuation_date, **before},
         "last": {"run_id": last.id, "date": last.valuation_date, **after},
         "delta": {key: str(value) for key, value in changes.items()},
+        "waterfall": waterfall,
+        "explanation": explain_waterfall(Decimal(before["npv"]), Decimal(after["npv"]), waterfall),
+        "same_portfolio": same_portfolio,
+        "method_note": (
+            "Сравниваются две версии одного портфеля. Вклады рассчитаны последовательной подстановкой."
+            if same_portfolio else
+            "Выбраны разные портфели: вклад состава также включает различия набора сделок."
+        ),
     }
 
 

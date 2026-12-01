@@ -4,12 +4,25 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { ChartSpline, Info, Play, TrendingUp } from 'lucide-react'
 import { api, formatDate, formatMoney } from '../lib/api'
 import { runActive, useTrackedRun, useValuations, type IndicatorDataset, type Run } from '../lib/calculations'
-import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, PageHeader, SectionHeader, Select, Tabs } from '../components/ui'
+import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, Input, PageHeader, SectionHeader, Select, Tabs } from '../components/ui'
 import { Chart } from '../components/charts/Chart'
 import { chartColors } from '../components/charts/chartTheme'
 import { cn } from '../lib/utils'
 
 type Portfolio = {id: string; name: string; version: {id?: string; valuation_date: string}; last_run?: Run}
+type Explanation = {headline: string; text: string; primary_factor?: string | null}
+
+function ExplanationCard({explanation, note}: {explanation?: Explanation; note?: string}) {
+  if (!explanation) return null
+  return <div className="rounded-panel bg-lime/6 border border-lime/20 p-4 mt-5 flex gap-3">
+    <Info size={18} className="text-lime shrink-0 mt-0.5" strokeWidth={2} />
+    <div>
+      <b className="text-sm">{explanation.headline}</b>
+      <p className="text-[12px] leading-relaxed text-muted mt-1.5 mb-0">{explanation.text}</p>
+      {note && <p className="text-[11px] leading-relaxed text-faint mt-2 mb-0">{note}</p>}
+    </div>
+  </div>
+}
 
 function WaterfallChart({result}: {result: Record<string, unknown>}) {
   const rows = Array.isArray(result.waterfall) ? (result.waterfall as Record<string, string>[]) : []
@@ -61,6 +74,9 @@ export function AnalysisPage() {
   const [portfolioId, setPortfolioId] = useState('')
   const [baseRun, setBaseRun] = useState('')
   const [shift, setShift] = useState(100)
+  const [contractRateShift, setContractRateShift] = useState(1)
+  const [balanceShift, setBalanceShift] = useState(5)
+  const [termShift, setTermShift] = useState(3)
   const [mode, setMode] = useState('market')
   const [discountScenario, setDiscountScenario] = useState('')
   const [indicatorScenario, setIndicatorScenario] = useState('')
@@ -71,7 +87,9 @@ export function AnalysisPage() {
     enabled: !!selectedPortfolio && !historical,
   })
   const completeRuns = portfolio.data?.runs.filter(run => run.type === 'valuation' && run.status === 'succeeded' && run.result?.npv != null) ?? []
-  const base = completeRuns.find(run => run.run_id === baseRun) ?? completeRuns[0]
+  const base = completeRuns.find(run => run.run_id === baseRun)
+    ?? completeRuns.find(run => run.inputs?.forecast_id)
+    ?? completeRuns[0]
   const forecastId = base?.inputs?.forecast_id
   const snapshotId = base?.market_snapshot_id
   const curves = useQuery({queryKey: ['curves'], queryFn: () => api<{id: string; scenarios: string[]}[]>('/curves'), enabled: !historical})
@@ -80,6 +98,12 @@ export function AnalysisPage() {
   const indicatorOptions = forecasts.data?.find(item => item.id === forecastId)?.scenarios.filter(code => code !== 'base') ?? []
   const selectedDiscount = discountOptions.includes(discountScenario) ? discountScenario : ''
   const selectedIndicator = indicatorOptions.includes(indicatorScenario) ? indicatorScenario : ''
+  const manualFactors = [
+    {kind: 'discount_shift_bp', value: shift},
+    {kind: 'contract_rate_pp', value: contractRateShift},
+    {kind: 'balance_percent', value: balanceShift},
+    {kind: 'term_months', value: termShift},
+  ].filter(factor => Number.isFinite(factor.value) && factor.value !== 0)
   const scenario = useMutation({
     mutationFn: () => mode === 'market'
       ? api<Run>('/analysis/market-scenario', {method: 'POST', body: JSON.stringify({
@@ -87,7 +111,8 @@ export function AnalysisPage() {
       })})
       : api<Run>('/analysis/scenario', {method: 'POST', body: JSON.stringify({
         portfolio_id: selectedPortfolio, base_run_id: base?.run_id,
-        name: `Сдвиг кривой ${shift} б.п.`, factors: [{kind: 'discount_shift_bp', value: String(shift)}],
+        name: 'Многофакторный пользовательский сценарий',
+        factors: manualFactors.map(factor => ({...factor, value: String(factor.value)})),
       })}),
   })
   const tracked = useTrackedRun(scenario.data)
@@ -107,7 +132,7 @@ export function AnalysisPage() {
         crumb="ФАКТОРНЫЙ АНАЛИЗ NPV"
         title="Факторный анализ NPV"
         description={historical ? 'Сравнение экономической стоимости портфеля между двумя датами' : 'Моделирование изменений и объяснение влияния факторов на стоимость портфеля'}
-        actions={!historical && <Button variant="primary" size="lg" disabled={!base || isPending || (mode === 'market' && !selectedDiscount && !selectedIndicator)} onClick={() => scenario.mutate()}><Play size={15} strokeWidth={2.4} /> {isPending ? 'Расчёт…' : 'Рассчитать'}</Button>}
+        actions={!historical && <Button variant="primary" size="lg" disabled={!base || isPending || (mode === 'market' ? !selectedDiscount && !selectedIndicator : !manualFactors.length)} onClick={() => scenario.mutate()}><Play size={15} strokeWidth={2.4} /> {isPending ? 'Расчёт…' : 'Рассчитать'}</Button>}
       />
       <Tabs items={[{label: 'Сценарный', to: '/analysis', active: !historical}, {label: 'Исторический', to: '/analysis?mode=history', active: historical}]} />
       {scenarioError && <div className="mb-5"><ErrorState message={scenarioError} /></div>}
@@ -162,22 +187,13 @@ export function AnalysisPage() {
                   </Field>
                 </>
               ) : <div className="rounded-panel bg-card2 border border-border p-4">
-                <div className="flex items-center justify-between text-xs mb-1">
-                  <span className="text-muted">Сдвиг дисконтной кривой</span>
-                  <Badge tone="lime">{shift > 0 ? '+' : ''}{shift} б.п.</Badge>
+                <div className="grid grid-cols-2 gap-3 max-md:grid-cols-1">
+                  <Field label="Дисконтная кривая, б.п."><Input aria-label="Сдвиг дисконтной кривой" type="number" min={-5000} max={5000} step={25} value={shift} onChange={event => setShift(Number(event.target.value))} /></Field>
+                  <Field label="Договорная ставка, п.п."><Input aria-label="Изменение договорной ставки" type="number" min={-20} max={20} step={0.25} value={contractRateShift} onChange={event => setContractRateShift(Number(event.target.value))} /></Field>
+                  <Field label="Остатки и объём, %"><Input aria-label="Изменение остатков и объёма" type="number" min={-90} max={500} step={1} value={balanceShift} onChange={event => setBalanceShift(Number(event.target.value))} /></Field>
+                  <Field label="Остаточный срок, мес."><Input aria-label="Изменение остаточного срока" type="number" min={-120} max={120} step={1} value={termShift} onChange={event => setTermShift(Number(event.target.value))} /></Field>
                 </div>
-                <input
-                  type="range"
-                  aria-label="Сдвиг дисконтной кривой"
-                  min={-500}
-                  max={500}
-                  step={25}
-                  value={shift}
-                  className="lime-range"
-                  style={{'--fill': `${((shift + 500) / 1000) * 100}%`} as React.CSSProperties}
-                  onChange={event => setShift(Number(event.target.value))}
-                />
-                <div className="flex justify-between text-[10px] text-faint"><span>−500 б.п.</span><span>+500 б.п.</span></div>
+                <p className="text-[11px] text-faint leading-relaxed mt-3 mb-0">Нулевое значение исключает фактор. Ставка, объём и срок пересчитывают денежные потоки через cfgen; кривая меняет только DF и PV.</p>
               </div>}
               <div className="rounded-panel bg-card2 border border-border p-3.5 mt-5 flex gap-3">
                 <Info size={16} className="text-lime shrink-0 mt-0.5" strokeWidth={1.8} />
@@ -201,6 +217,7 @@ export function AnalysisPage() {
                   </div>
                   <SectionHeader title="Разложение изменения NPV" side="Суммы в ₽" />
                   <WaterfallChart result={result} />
+                  <ExplanationCard explanation={result.explanation as Explanation | undefined} />
                 </>
               ) : (
                 <EmptyState icon={TrendingUp} title={isPending ? 'Сценарий рассчитывается' : 'Сценарий ещё не рассчитан'} text={base ? 'Выберите факторы для расчёта' : 'Сначала выполните полный базовый NPV с денежными потоками и кривой'} />
@@ -221,7 +238,7 @@ export function AnalysisPage() {
                       <td className="border-b border-border px-3 py-3 text-[12.5px] tnum">{formatMoney(row.npv_before)}</td>
                       <td className="border-b border-border px-3 py-3 text-[12.5px] tnum">{formatMoney(row.npv_after)}</td>
                       <td className={cn('border-b border-border px-3 py-3 text-[12.5px] tnum font-semibold', Number(row.contribution) < 0 ? 'text-red' : 'text-lime')}>{formatMoney(row.contribution)}</td>
-                      <td className="border-b border-border px-3 py-3 text-[12px] text-muted">{row.factor.startsWith('Прогноз CBKEY1M') ? 'Пересчёт CF и PV' : 'Пересчёт DF · CF неизменны'}</td>
+                      <td className="border-b border-border px-3 py-3 text-[12px] text-muted">{row.factor.includes('кривая') || row.factor.startsWith('Кривая') ? 'Пересчёт DF · CF неизменны' : 'Пересчёт CF и PV через cfgen'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -241,13 +258,19 @@ type HistoricalComparison = {
   first: {date: string; npv: string; pv: string; balance: string}
   last: {date: string; npv: string; pv: string; balance: string}
   delta: {npv: string; pv: string; balance: string}
+  waterfall: Record<string, string>[]
+  explanation: Explanation
+  same_portfolio: boolean
+  method_note: string
 }
 
 function Historical() {
   const saved = useValuations()
   const [firstId, setFirst] = useState('')
   const [lastId, setLast] = useState('')
-  const last = saved.data?.find(item => item.run_id === lastId) || saved.data?.[0]
+  const last = saved.data?.find(item => item.run_id === lastId)
+    || saved.data?.find(item => item.inputs?.forecast_id)
+    || saved.data?.[0]
   const earlier = saved.data?.filter(item => last && item.valuation_date < last.valuation_date) || []
   const first = earlier.find(item => item.run_id === firstId) || earlier[0]
   const comparison = useMutation({
@@ -291,7 +314,9 @@ function Historical() {
             <td className="p-3 tnum">{formatMoney(result.delta[key])}</td>
           </tr>)}</tbody>
         </table>
-        <p className="text-muted text-xs mb-0">Разница NPV равна изменению PV за вычетом изменения баланса. Для атрибуции по времени, ставкам и составу нужны согласованная методика и исторические данные по сделкам.</p>
+        <div className="mt-5"><SectionHeader title="Мост изменения NPV" side="Последовательная подстановка" /></div>
+        <WaterfallChart result={{base_npv: result.first.npv, scenario_npv: result.last.npv, waterfall: result.waterfall}} />
+        <ExplanationCard explanation={result.explanation} note={result.method_note} />
       </Card> : !saved.isLoading && <Card>
         <EmptyState icon={ChartSpline} title={first ? 'Сравнение готово к запуску' : 'Нужны полные расчёты на две даты'}
           text={first ? 'Выберите две сохранённые оценки и сравните значения' : 'Рассчитайте портфели с кривыми на разные даты'}
